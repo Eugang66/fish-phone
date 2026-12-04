@@ -104,6 +104,21 @@ def check_uiautomator2():
                        'python -m pip install uiautomator2')
 
 
+def check_frida():
+    """可选依赖：只影响「读完整历史」那条路。
+
+    不装不影响发消息和读消息，所以是 warn 不是 block。
+    """
+    c = Check('frida（可选）')
+    try:
+        import frida  # noqa: F401
+        ver = getattr(frida, '__version__', '?')
+        return c.ok(f'{ver}（可用 scripts/wechat_read/）')
+    except ImportError:
+        return c.warn('未安装（只影响读完整历史）',
+                      'python -m pip install frida pycryptodome')
+
+
 def check_adb():
     c = Check('adb')
 
@@ -361,6 +376,7 @@ def main():
     checks = [
         check_python(),
         check_uiautomator2(),
+        check_frida(),
         check_adb(),
         check_serial(),
         check_device(),

@@ -33,7 +33,7 @@
 
 ### ① 前置准备
 
-**Skill**：`skills/android-phone-hardening/SKILL.md`（11.7 KB）
+**Skill**：`skills/01-phone-hardening/SKILL.md`（11.7 KB）
 
 内容：root 隐藏、省电、设备身份统一、审计清单。
 
@@ -41,8 +41,8 @@
 
 ### ② 发消息（最成熟）
 
-**脚本**：`fish/send_v12.py`（22.2 KB）
-**Skill**：`skills/wechat-automation/SKILL.md`（16.2 KB）
+**脚本**：`scripts/send_v12.py`（22.2 KB）
+**Skill**：`skills/03-wechat-automation/SKILL.md`（16.2 KB）
 
 **能力**：
 
@@ -63,9 +63,9 @@ s = send_v12.send('群聊A', '内容', return_info=True)
 
 ### ③ 读记录（Frida）
 
-**脚本**：`fish/wechat_read/hook_final.py`（8.2 KB）
-**Skill**：`skills/wechat-history/SKILL.md`（8.9 KB）
-**指南**：`fish/wechat_read/FRIDA_MOBILE_GUIDE.md`（10.9 KB）
+**脚本**：`scripts/wechat_read/hook_final.py`（8.2 KB）
+**Skill**：`skills/05-wechat-history/SKILL.md`（8.9 KB）
+**指南**：`docs/FRIDA_MOBILE_GUIDE.md`（10.9 KB）
 
 **能力**：完整读取聊天历史（实测 36 条 vs UI 树 7 条）
 
@@ -75,8 +75,8 @@ s = send_v12.send('群聊A', '内容', return_info=True)
 
 ### ④ 收通知
 
-**脚本**：`fish/notify/`（7 个文件，约 28 KB）
-**Skill**：`skills/wechat-notify/SKILL.md`（9.5 KB）
+**脚本**：`scripts/notify/`（7 个文件，约 28 KB）
+**Skill**：`skills/06-wechat-notify/SKILL.md`（9.5 KB）
 
 **能力**：微信通知 → SmsForwarder → HTTP → JSONL
 
@@ -86,8 +86,8 @@ s = send_v12.send('群聊A', '内容', return_info=True)
 
 ### ⑤ 聆听检测（本轮新做）
 
-**脚本**：`fish/listen.py`（12.5 KB）+ `fish/overlap.py`（9.4 KB）
-**Skill**：`skills/wechat-listen/SKILL.md`（15.1 KB）
+**脚本**：`scripts/listen.py`（12.5 KB）+ `scripts/overlap.py`（9.4 KB）
+**Skill**：`skills/04-wechat-listen/SKILL.md`（15.1 KB）
 
 **能力**：
 
@@ -156,7 +156,7 @@ fish/
 ### 收通知
 
 ```
-fish/notify/
+scripts/notify/
 ├── wechat_notify_server.py  13.6 KB  服务本体
 ├── sf_payload.py             4.4 KB  载荷解析
 ├── sfui.py                   3.9 KB  按 resource-id 操作界面
@@ -168,7 +168,7 @@ fish/notify/
 ### Frida 读记录
 
 ```
-fish/wechat_read/
+scripts/wechat_read/
 ├── hook_final.py             8.2 KB  正式读取器
 ├── extract_timeline.py       5.0 KB  时间锚点提取
 ├── fuse.py                   4.7 KB  合并 + 昵称映射

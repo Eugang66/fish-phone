@@ -204,15 +204,23 @@ wechat-notify              通知转发
 ## 七、依赖
 
 ```powershell
-# 核心（发消息 / 读消息）
+# 核心（发消息 / 读消息）—— 大部分功能只需要这一个
 python -m pip install uiautomator2
 
 # 可选（读完整历史，只影响 wechat_read）
 python -m pip install frida pycryptodome
 ```
 
-**没有 `requirements.txt`** —— 因为依赖是分档的，装错档位没意义。
-按你实际要用的能力装。
+`requirements.txt` 里 core 档已经默认启用，frida 档是注释掉的
+（因为那条路要重启微信，代价 90 秒，不是所有人都需要）。
+
+想装全套：
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+**装完再跑一次 `check_env.py`** —— 它会检测 frida 是否可用。
 
 ---
 

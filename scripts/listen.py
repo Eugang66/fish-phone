@@ -432,18 +432,48 @@ def catchup(name, stop_at=None, max_rounds=8, verbose=True):
 # CLI
 # ---------------------------------------------------------------------------
 
+SUBCOMMANDS = ('listen', 'read', 'catchup')
+
+
+def _looks_like_typo(cmd):
+    """cmd 是不是拼错的子命令。
+
+    用编辑距离判断，不用「不在白名单里」——
+    因为旧用法 listen.py 群聊A 里，群聊A 也是「不在白名单里」。
+    区别在于：拼错的子命令像 read/catchup，群聊名不像。
+    """
+    def dist(a, b):
+        if abs(len(a) - len(b)) > 3:
+            return 99
+        prev = list(range(len(b) + 1))
+        for i, ca in enumerate(a, 1):
+            cur = [i]
+            for j, cb in enumerate(b, 1):
+                cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                               prev[j - 1] + (ca != cb)))
+            prev = cur
+        return prev[-1]
+
+    for sub in SUBCOMMANDS:
+        if dist(cmd, sub) <= 2 and cmd != sub:
+            return sub
+    return None
+
+
 def main():
     """CLI 入口。
 
     退出码语义（给 AI 看的，比输出文本更重要）：
         0   成功（读到了消息 / 补拉完成）
-        1   用法错误（没有参数、子命令不认识）
-        2   运行失败（进不去会话、读不到消息）
+        1   用法错误（没有参数、子命令拼错）—— 改命令
+        2   运行失败（进不去会话、读不到消息）—— 查环境
 
-    为什么要区分 2 和 1：
+    为什么要区分：
         AI 判断成败第一看退出码。
-        「参数写错」是它自己可以改的，「进不去会话」多半是环境问题。
-        分开之后它知道该改命令还是该查环境。
+        拼错子命令时如果返回 2，它会去查 adb、查 root、查微信版本，
+        查一整天 —— 实际问题只是一个字母。
+
+    旧用法 listen.py 群聊A 仍然支持，但只在「不像拼错的子命令」时才走。
     """
     if len(sys.argv) < 2:
         print(__doc__)
@@ -451,27 +481,47 @@ def main():
 
     cmd = sys.argv[1]
 
-    # read 和 listen 等价。read 更好读（listen.py read 比 listen.py listen 清楚）
+    # 先查是不是拼错的子命令。这个必须在旧用法兜底之前。
+    if cmd not in SUBCOMMANDS:
+        hint = _looks_like_typo(cmd)
+        if hint:
+            print()
+            print(f'❌ 不认识的子命令 {cmd!r}')
+            print()
+            print(f'   你是不是想用 {hint!r}？')
+            print()
+            print('   可用子命令：')
+            print('     read <会话名>      读一次')
+            print('     catchup <会话名>   向上补读')
+            print('     listen <会话名>    同 read（旧名字）')
+            return 1
+
     if cmd in ('listen', 'read'):
-        name = sys.argv[2] if len(sys.argv) > 2 else '目标会话'
-        r = listen(name)
-        if 'error' in r:
-            return 2
+        if len(sys.argv) < 3:
+            print()
+            print('❌ 缺会话名')
+            print()
+            print('   用法: python scripts/listen.py read <会话名>')
+            print('   会话名要和微信列表里完全一致。')
+            return 1
+        r = listen(sys.argv[2])
         # 读到了消息，但可能报 gap —— 那不是失败，是信息
-        return 0
+        return 2 if 'error' in r else 0
 
     if cmd == 'catchup':
-        name = sys.argv[2] if len(sys.argv) > 2 else '目标会话'
-        r = catchup(name)
-        if 'error' in r:
-            return 2
-        return 0
+        if len(sys.argv) < 3:
+            print()
+            print('❌ 缺会话名')
+            print()
+            print('   用法: python scripts/listen.py catchup <会话名>')
+            return 1
+        r = catchup(sys.argv[2])
+        return 2 if 'error' in r else 0
 
-    # 兼容旧用法：listen.py 群聊A
+    # 旧用法兜底：listen.py 群聊A
+    # 能走到这里说明 cmd 不像任何子命令（否则上面已经 return 1）
     r = listen(cmd)
-    if 'error' in r:
-        return 2
-    return 0
+    return 2 if 'error' in r else 0
 
 
 if __name__ == '__main__':

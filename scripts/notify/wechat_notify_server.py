@@ -12,7 +12,14 @@
   python wechat_notify_server.py
   然后浏览器打开 http://127.0.0.1:18790/ 看状态。
 
-手机端填：http://192.168.31.254:18790/
+手机端填什么地址：
+  启动时会打印出来（自动检测本机 LAN IP），不要照抄文档里的例子。
+
+默认只绑 127.0.0.1（本机）。
+  手机要推送就必须绑 LAN，设环境变量：
+      $env:WECHAT_NOTIFY_BIND = '0.0.0.0'
+  注意：这个服务没有鉴权，绑 0.0.0.0 等于同 WiFi 下谁都能读你的消息。
+  只在可信网络里这么做。
 """
 
 from __future__ import annotations
@@ -41,7 +48,9 @@ from sf_payload import (  # noqa: E402
 # ---------------------------------------------------------------------------
 
 PORT = int(os.environ.get('WECHAT_NOTIFY_PORT', '18790'))
-BIND = os.environ.get('WECHAT_NOTIFY_BIND', '0.0.0.0')
+# 默认只绑本机。手机要推送必须显式设 WECHAT_NOTIFY_BIND。
+# 为什么默认保守：这个服务没有鉴权，绑 0.0.0.0 等于同 WiFi 下谁都能读你的微信消息。
+BIND = os.environ.get('WECHAT_NOTIFY_BIND', '127.0.0.1')
 STORE = Path(os.environ.get('WECHAT_NOTIFY_DIR')
              or Path.home() / '.dsh' / 'wechat-notify')
 MAX_PER_CHAT = int(os.environ.get('WECHAT_NOTIFY_MAX', '1000'))
@@ -385,12 +394,29 @@ def main() -> int:
     print(f'  存储    : {STORE}')
     print(f'  每会话上限: {MAX_PER_CHAT} 条')
     print()
-    print('  手机转发填：')
-    if BIND == '0.0.0.0':
-        for ip in local_ips() or ['<本机IP>']:
+
+    if BIND in ('127.0.0.1', 'localhost'):
+        # 默认值。手机连不上，要明说怎么改，别让人以为坏了。
+        print('  ⚠ 只绑了本机，手机推不过来。')
+        print()
+        print('  要让手机推，先设绑定地址再启动：')
+        print("    $env:WECHAT_NOTIFY_BIND = '0.0.0.0'")
+        print()
+        print('  然后手机端填（用本机的 LAN IP）：')
+        for ip in local_ips() or ['<本机IP，用 ipconfig 看>']:
             print(f'    http://{ip}:{PORT}/')
+        print()
+        print('  注意：这个服务没有鉴权，绑 0.0.0.0 等于同 WiFi 下谁都能读。')
+    elif BIND == '0.0.0.0':
+        print('  手机转发填：')
+        for ip in local_ips() or ['<本机IP，用 ipconfig 看>']:
+            print(f'    http://{ip}:{PORT}/')
+        print()
+        print('  ⚠ 无鉴权，仅限可信网络。')
     else:
+        print('  手机转发填：')
         print(f'    http://{BIND}:{PORT}/')
+
     print()
     print('  本机自检：')
     print(f'    http://127.0.0.1:{PORT}/status')

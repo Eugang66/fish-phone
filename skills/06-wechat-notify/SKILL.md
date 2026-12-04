@@ -277,7 +277,7 @@ Get-NetTCPConnection -LocalPort 18790 -State Listen
 ## 工具
 
 ```
-fish/notify/
+scripts/notify/
 ├── wechat_notify_server.py   服务本体
 ├── sf_payload.py             载荷解析（有自测）
 ├── sfui.py                   按 resource-id 操作 SmsForwarder 界面

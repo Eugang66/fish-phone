@@ -32,7 +32,19 @@ import time
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
 sys.stdout.reconfigure(encoding='utf-8')
 
-import uiautomator2 as u2
+# uiautomator2 是核心依赖，但缺了不该吐 traceback。
+# AI 看到 traceback 会以为是仓库坏了；看到「缺依赖 + 怎么装」才知道该做什么。
+# 退出码 2 = 运行失败/环境问题，符合 AGENTS.md 里的契约。
+try:
+    import uiautomator2 as u2
+except ImportError:
+    # 注意：SystemExit(code, msg) 是错的 —— 它会把 (code, msg) 当成消息打印，
+    # 退出码仍是 1。必须分开写：先 print，再 sys.exit。
+    print('\n缺少依赖 uiautomator2。\n'
+          '\n  安装：python -m pip install uiautomator2\n'
+          '  装完再跑：python scripts/check_env.py\n'
+          '\n  只有「读完整历史」那条路才需要 frida，本脚本不需要。\n')
+    sys.exit(2)
 
 def _find_adb():
     """三级查找 adb：环境变量 → 常见位置 → PATH。"""
@@ -63,28 +75,27 @@ def _find_adb():
 ADB = _find_adb()
 SERIAL = os.environ.get('FISH_PHONE_SERIAL', '<你的设备序列号>')
 
-def _require_serial():
-    """启动时校验设备序列号，缺了立刻给指引。
 
-    为什么要在启动时检查：
-        如果不检查，SERIAL 会是一个占位符字符串，
-        报错变成 "device <你的设备序列号> not online"。
-        新手会以为手机没连上，去查 USB —— 实际是没配环境变量。
-        在这里拦住，错误信息直接指向该做的事。
+def _require_serial():
+    """校验设备序列号，缺了立刻给指引。
+
+    什么时候调用：
+        在真正要连设备的地方（dev()）调，不在模块加载时调。
+
+    为什么不在模块加载时调：
+        那样会先抱怨「没配序列号」，再抱怨「没给参数」。
+        参数都没给的时候，环境提示是噪音 —— 应该先说用法。
     """
     if not SERIAL or '<' in SERIAL or '你的' in SERIAL:
-        raise SystemExit(
-            '\n未配置设备序列号。\n'
-            '\n  1. 插上手机，运行：adb devices\n'
-            '  2. 拿到第一列（形如 你的序列号）\n'
-            '  3. 设置环境变量：\n'
-            '       PowerShell:  $env:FISH_PHONE_SERIAL = "那个值"\n'
-            '       bash:        export FISH_PHONE_SERIAL=那个值\n'
-            '\n  也可以先跑 python scripts/check_env.py 看缺什么。\n'
-        )
+        print('\n未配置设备序列号。\n'
+              '\n  1. 插上手机，运行：adb devices\n'
+              '  2. 拿到第一列（形如 你的序列号）\n'
+              '  3. 设置环境变量：\n'
+              '       PowerShell:  $env:FISH_PHONE_SERIAL = "那个值"\n'
+              '       bash:        export FISH_PHONE_SERIAL=那个值\n'
+              '\n  也可以先跑 python scripts/check_env.py 看缺什么。\n')
+        sys.exit(2)
 
-
-_require_serial()
 
 # 设环境变量：$env:FISH_PHONE_SERIAL = 'adb devices 里那个'
 # 或用参数传入。这里是默认值，别人拿到代码要先改这个。
@@ -117,6 +128,7 @@ def ensure_awake():
     注意：keyevent 212 是 KEYCODE_WAKEUP，不需要 root 也能用，
     但这里统一走 root，避免个别 ROM 的权限差异。
     """
+    _require_serial()
     r = su('dumpsys power 2>/dev/null | grep -m1 mWakefulness=')
     out = (r.stdout or '') + (r.stderr or '')
     if 'Asleep' in out:
@@ -127,6 +139,7 @@ def ensure_awake():
 
 
 def dev():
+    _require_serial()          # 真正要连设备时才检查，见上面的说明
     if _conn['dev'] is None:
         _conn['dev'] = u2.connect(SERIAL)
     return _conn['dev']
@@ -696,11 +709,29 @@ def _go_home_after(log):
 
 
 if __name__ == '__main__':
-    target = sys.argv[1] if len(sys.argv) > 1 else '目标会话'
-    msg = sys.argv[2] if len(sys.argv) > 2 else '测试v12'
+    # 参数必填。
+    # 原来有默认值 '目标会话' / '测试v12' —— 少传参数不会报错，
+    # 而是真的往一个叫「目标会话」的会话发「测试v12」。
+    # 这不是设计，是运气：用户一旦真有个叫「目标会话」的会话就发出去了。
+    if len(sys.argv) < 3:
+        print()
+        print('用法: python scripts/send_v12.py <会话名> "<内容>" [--dry]')
+        print()
+        print('  <会话名>  要和微信列表里完全一致（含空格和表情）')
+        print('  --dry     走完流程但不点发送，第一次接通时先用这个')
+        print()
+        print('  先跑 python scripts/chain.py locate 看当前有哪些会话。')
+        sys.exit(1)
+
+    target = sys.argv[1]
+    msg = sys.argv[2]
     dry = '--dry' in sys.argv
     ok = send(target, msg, dry=dry)
     print()
     for k, v in T.items():
         print('  %-6s %6.0f ms (n=%d)' % (k, sum(v) / len(v), len(v)))
+
+    # 退出码：0 成功 / 1 失败。
+    # AGENTS.md 说本脚本没有 2 —— 这里把「会话不存在」也归到 1，
+    # 因为对调用方来说「没发出去」是同一件事，输出文本里有具体原因。
     sys.exit(0 if ok else 1)

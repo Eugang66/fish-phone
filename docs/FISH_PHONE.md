@@ -101,32 +101,32 @@
 ### 想快速上手
 
 ```
-fish/START_HERE.md          30 秒上手 + 文档地图
+AGENTS.md（入口已换成它）          30 秒上手 + 文档地图
 ```
 
 ### 按子项目
 
 | 子项目 | 入口 |
 |---|---|
-| ① 前置准备 | `skills/android-phone-hardening/SKILL.md` |
-| ② 发消息 | `skills/wechat-automation/SKILL.md` |
-| ③ 读记录 | `skills/wechat-history/SKILL.md` |
-| ④ 收通知 | `skills/wechat-notify/SKILL.md` |
+| ① 前置准备 | `skills/01-phone-hardening/SKILL.md` |
+| ② 发消息 | `skills/03-wechat-automation/SKILL.md` |
+| ③ 读记录 | `skills/05-wechat-history/SKILL.md` |
+| ④ 收通知 | `skills/06-wechat-notify/SKILL.md` |
 
 ### 通用规律（跨 App）
 
 ```
-fish/PATTERNS.md            8 条界面规律
-skills/android-ui-automation/SKILL.md   跨 App 操作方法
+skills/02-ui-automation/SKILL.md            8 条界面规律
+skills/02-ui-automation/SKILL.md   跨 App 操作方法
 ```
 
 ### 原始记录
 
 ```
-fish/BASICS.md              微信页面结构（实测 id 表）
-fish/qq/BASICS_QQ.md        QQ 页面结构
-fish/SUMMARY.md             微信自动化总结（13 个坑）
-fish/UNIVERSAL.md           通用性证明（AppProfile 抽象）
+docs/环境判据.md（id 表在"微信"那一节）              微信页面结构（实测 id 表）
+scripts/qq/BASICS_QQ.md        QQ 页面结构
+skills/03-wechat-automation/SKILL.md（坑全在那里）             微信自动化总结（13 个坑）
+skills/02-ui-automation/SKILL.md           通用性证明（AppProfile 抽象）
 ```
 
 ---
