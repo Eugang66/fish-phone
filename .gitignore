@@ -1,0 +1,70 @@
+# 凭证与设备数据 —— 永不提交
+keys.json
+key*.txt
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.pem
+*.key
+*.bak
+*.img
+*.bin
+
+# 运行时状态（含真实聊天内容）
+.listen_state.json
+.round*_state.json
+.fish_inbox.json
+.chat*_state.json
+server.pid
+msg_state.json
+_lastmsg.txt
+
+# 真实聊天内容 —— 永不提交
+*导出*.txt
+*聊天记录*.txt
+chat_*.json
+msg_*.json
+rows_*.json
+android_*.json
+notif_dump.txt
+*_messages.json
+*_blob.json
+sql_log.json
+exact_vals.json
+
+# 二进制
+*.apk
+*.zip
+*.tar.gz
+*.7z
+*.exe
+*.dll
+*.so
+
+# 截图与导出
+*.png
+*.jpg
+*.jpeg
+*.webp
+dump*.xml
+ui*.xml
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+
+# 系统
+Thumbs.db
+desktop.ini
+.DS_Store

@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""环境自检：告诉你现在缺什么，以及怎么补。
+
+为什么需要这个脚本：
+    skills/01-phone-hardening 里全是判据，但它是一份 11 KB 的文档。
+    一个刚拿到这个包的 AI 读完之后，仍然不知道自己现在缺什么。
+    所以把判据变成可执行的东西。
+
+设计原则：
+    每一项都要给出「当前状态」和「缺了怎么办」。
+    不要只说「失败」，要说「失败在哪个环节、下一步做什么」。
+
+用法：
+    python scripts/check_env.py
+    python scripts/check_env.py --verbose    显示通过项的细节
+
+退出码：
+    0  全部就绪
+    1  有阻塞项（必须修才能用）
+    2  有警告项（能跑但有风险）
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.stdout.reconfigure(encoding='utf-8')
+
+# 结果分三档
+BLOCK = 'block'      # 阻塞：不做就不能用
+WARN = 'warn'        # 警告：能用但有问题
+OK = 'ok'
+
+GREEN = ''
+RED = ''
+YELLOW = ''
+RESET = ''
+
+if os.name != 'nt':
+    GREEN = '\033[32m'
+    RED = '\033[31m'
+    YELLOW = '\033[33m'
+    RESET = '\033[0m'
+
+
+class Check:
+    """一项检查的结果。"""
+
+    def __init__(self, name):
+        self.name = name
+        self.level = OK
+        self.detail = ''
+        self.fix = ''
+
+    def block(self, detail, fix=''):
+        self.level = BLOCK
+        self.detail = detail
+        self.fix = fix
+        return self
+
+    def warn(self, detail, fix=''):
+        self.level = WARN
+        self.detail = detail
+        self.fix = fix
+        return self
+
+    def ok(self, detail):
+        self.level = OK
+        self.detail = detail
+        return self
+
+    def mark(self):
+        return {
+            OK: f'{GREEN}✅{RESET}',
+            WARN: f'{YELLOW}⚠ {RESET}',
+            BLOCK: f'{RED}❌{RESET}',
+        }[self.level]
+
+
+# ---------------------------------------------------------------------------
+# 各项检查
+# ---------------------------------------------------------------------------
+
+def check_python():
+    c = Check('Python')
+    v = sys.version_info
+    if v < (3, 9):
+        return c.block(f'{v.major}.{v.minor}，需要 3.9+',
+                       '升级 Python')
+    return c.ok(f'{v.major}.{v.minor}.{v.micro}')
+
+
+def check_uiautomator2():
+    c = Check('uiautomator2')
+    try:
+        import uiautomator2  # noqa: F401
+        ver = getattr(uiautomator2, '__version__', '?')
+        return c.ok(f'已安装 {ver}')
+    except ImportError:
+        return c.block('未安装',
+                       'python -m pip install uiautomator2')
+
+
+def check_adb():
+    c = Check('adb')
+
+    env = os.environ.get('FISH_PHONE_ADB')
+    if env and os.path.isfile(env):
+        return c.ok(env)
+
+    candidates = [
+        os.path.expanduser(
+            '~/AppData/Local/Android/Sdk/platform-tools/adb.exe'),
+        r'C:\platform-tools\adb.exe',
+        '/usr/bin/adb',
+        '/usr/local/bin/adb',
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return c.ok(p)
+
+    found = shutil.which('adb')
+    if found:
+        return c.ok(found)
+
+    return c.block('找不到 adb',
+                   '装 Android Platform Tools，或设 FISH_PHONE_ADB 指向 adb.exe')
+
+
+def check_serial():
+    c = Check('设备序列号')
+
+    serial = os.environ.get('FISH_PHONE_SERIAL')
+    if not serial:
+        return c.block(
+            '未配置 FISH_PHONE_SERIAL',
+            'adb devices 第一列 → $env:FISH_PHONE_SERIAL = "那个值"')
+    if '<' in serial or '你的' in serial:
+        return c.block(
+            f'还是占位符 {serial!r}',
+            'adb devices 第一列 → $env:FISH_PHONE_SERIAL = "那个值"')
+    return c.ok(serial)
+
+
+def _resolve_adb():
+    """找出 adb 的路径，找不到返回 None。
+
+    和 scripts/*.py 里的 _find_adb() 同一套三级查找，
+    保证「自检说没找到」和「脚本真的找不到」是一回事。
+    """
+    env = os.environ.get('FISH_PHONE_ADB')
+    if env and os.path.isfile(env):
+        return env
+
+    candidates = [
+        os.path.expanduser(
+            '~/AppData/Local/Android/Sdk/platform-tools/adb.exe'),
+        r'C:\platform-tools\adb.exe',
+        '/usr/bin/adb',
+        '/usr/local/bin/adb',
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+
+    return shutil.which('adb')
+
+
+def _adb(args, timeout=15):
+    adb = _resolve_adb()
+    if not adb:
+        return 'adb 不可用', -1
+
+    try:
+        r = subprocess.run([adb] + args, capture_output=True,
+                           timeout=timeout, encoding='utf-8',
+                           errors='replace')
+        return (r.stdout or '') + (r.stderr or ''), r.returncode
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        return f'执行失败: {exc}', -1
+
+
+def check_device():
+    c = Check('设备连接')
+
+    # adb 都找不到，这一项没有意义，交给 adb 那项报错就行
+    adb = _resolve_adb()
+    if not adb:
+        return c.warn('跳过（adb 不可用）')
+
+    serial = os.environ.get('FISH_PHONE_SERIAL', '')
+    out, rc = _adb(['devices'])
+
+    if rc != 0:
+        return c.warn('adb devices 执行失败', out.strip()[:100])
+
+    devices = []
+    for line in out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2:
+            devices.append((parts[0], parts[1]))
+
+    if not devices:
+        return c.block('没有设备',
+                       '插 USB 线，手机上点「允许 USB 调试」')
+
+    if serial:
+        match = [d for d in devices if d[0] == serial]
+        if not match:
+            return c.block(
+                f'配置的 {serial} 不在列表里（现有: '
+                f'{", ".join(d[0] for d in devices)}）',
+                '检查序列号是否打错，或换 USB 口')
+        state = match[0][1]
+        if state != 'device':
+            return c.block(f'{serial} 状态是 {state}',
+                           'unauthorized → 手机上点允许；offline → adb kill-server')
+        return c.ok(serial)
+
+    return c.warn(f'检测到 {devices[0][0]}，但没配 FISH_PHONE_SERIAL',
+                  f'$env:FISH_PHONE_SERIAL = "{devices[0][0]}"')
+
+
+def _device_ready():
+    """设备和序列号都就绪了吗。
+
+    返回 (就绪, 序列号)。
+
+    为什么需要这个：
+        设备没连上时，root / 输入法 / 微信 这几项都会报「not found」，
+        但那不是它们的问题。全部跳过，只让「设备连接」那一项报错。
+        否则新手会看到四个错误，不知道从哪儿下手。
+    """
+    serial = os.environ.get('FISH_PHONE_SERIAL', '')
+    if not serial or '<' in serial:
+        return False, ''
+
+    out, _ = _adb(['-s', serial, 'get-state'])
+    return out.strip() == 'device', serial
+
+
+def check_root():
+    c = Check('root')
+
+    if not _device_ready()[0]:
+        return c.warn('跳过（设备未就绪）')
+
+    serial = os.environ['FISH_PHONE_SERIAL']
+    out, rc = _adb(['-s', serial, 'shell', 'su -c id'])
+    if 'uid=0' in out:
+        return c.ok('uid=0(root)')
+
+    if 'not found' in out or 'inaccessible' in out:
+        return c.block('su 不可用',
+                       '手机需要 root（Magisk），且给 shell 超级用户权限')
+    if 'denied' in out.lower():
+        return c.block('su 被拒绝',
+                       '打开 Magisk → 超级用户 → 允许 shell')
+    return c.block(f'返回: {out.strip()[:60]}', '检查 root 状态')
+
+
+def check_ime():
+    c = Check('输入法（ADBKeyboard）')
+
+    if not _device_ready()[0]:
+        return c.warn('跳过（设备未就绪）')
+
+    serial = os.environ['FISH_PHONE_SERIAL']
+    out, _ = _adb(['-s', serial, 'shell', 'settings get secure',
+                   'default_input_method'])
+    current = out.strip()
+
+    if 'adbkeyboard' in current:
+        return c.ok(current)
+
+    # 装了但没切
+    pkgs, _ = _adb(['-s', serial, 'shell', 'pm list packages'])
+    if 'com.android.adbkeyboard' in pkgs:
+        return c.block(
+            f'装了但当前是 {current}',
+            'adb shell ime set com.android.adbkeyboard/.AdbIME')
+
+    return c.block(
+        f'未安装，当前是 {current}',
+        '装 ADBKeyboard.apk，再 adb shell ime set com.android.adbkeyboard/.AdbIME')
+
+
+def check_screen():
+    c = Check('屏幕')
+
+    if not _device_ready()[0]:
+        return c.warn('跳过（设备未就绪）')
+
+    serial = os.environ['FISH_PHONE_SERIAL']
+    out, _ = _adb(['-s', serial, 'shell', 'dumpsys power'])
+    m = re.search(r'mWakefulness=(\w+)', out)
+    if not m:
+        return c.warn('读不到屏幕状态')
+
+    state = m.group(1)
+    if state == 'Awake':
+        return c.ok('Awake')
+    return c.warn(f'{state}（dump 会返回空）',
+                  'adb shell input keyevent KEYCODE_WAKEUP')
+
+
+def check_wechat():
+    c = Check('微信')
+
+    if not _device_ready()[0]:
+        return c.warn('跳过（设备未就绪）')
+
+    serial = os.environ['FISH_PHONE_SERIAL']
+    out, _ = _adb(['-s', serial, 'shell', 'dumpsys package com.tencent.mm'])
+    if 'com.tencent.mm' not in out:
+        return c.block('未安装', '装微信并登录')
+
+    m = re.search(r'versionName=([\d.]+)', out)
+    ver = m.group(1) if m else '?'
+
+    # 验证过 8.0.80
+    if ver.startswith('8.0.'):
+        return c.ok(f'{ver}（本文验证过 8.0.80，同主版本）')
+    return c.warn(f'{ver}（本文只在 8.0.80 上验证过）',
+                  'UI 元素的 resource-id 可能变了，先跑 scripts/chain.py locate')
+
+
+def check_notify_service():
+    c = Check('通知服务（可选）')
+
+    try:
+        import urllib.request
+        with urllib.request.urlopen(
+                'http://127.0.0.1:18790/status', timeout=2) as r:
+            import json
+            d = json.loads(r.read().decode())
+            if d.get('listening'):
+                return c.ok(f'在跑，已收 {d.get("records", 0)} 条')
+    except Exception:  # noqa: BLE001
+        pass
+
+    return c.warn('未运行（不影响发消息和读消息）',
+                  'python scripts/notify/wechat_notify_server.py')
+
+
+# ---------------------------------------------------------------------------
+# 主流程
+# ---------------------------------------------------------------------------
+
+def main():
+    verbose = '--verbose' in sys.argv
+
+    print('=' * 62)
+    print('鱼的手机 · 环境自检')
+    print('=' * 62)
+    print()
+
+    checks = [
+        check_python(),
+        check_uiautomator2(),
+        check_adb(),
+        check_serial(),
+        check_device(),
+        check_root(),
+        check_ime(),
+        check_screen(),
+        check_wechat(),
+        check_notify_service(),
+    ]
+
+    for c in checks:
+        print(f'  {c.mark()} {c.name:22} {c.detail}')
+        if c.fix and (c.level != OK or verbose):
+            print(f'      → {c.fix}')
+
+    print()
+
+    blocks = [c for c in checks if c.level == BLOCK]
+    warns = [c for c in checks if c.level == WARN]
+
+    if blocks:
+        print(f'{RED}有 {len(blocks)} 项阻塞，修完才能用：{RESET}')
+        for c in blocks:
+            print(f'  · {c.name}：{c.fix or c.detail}')
+        print()
+        return 1
+
+    if warns:
+        print(f'{YELLOW}可用，但有 {len(warns)} 项警告：{RESET}')
+        for c in warns:
+            print(f'  · {c.name}：{c.detail}')
+        print()
+        print('下一步：python scripts/listen.py listen <会话名>')
+        return 2
+
+    print(f'{GREEN}全部就绪。{RESET}')
+    print()
+    print('下一步：')
+    print('  python scripts/listen.py listen <会话名>     # 读一次')
+    print('  python scripts/send_v12.py <会话名> "内容"   # 发一条')
+    print('  python scripts/listen.py catchup <会话名>    # 向上补')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,706 @@
+"""v12：修正「输入法收起后，是否还需要再按返回」的判断。
+
+v11 的问题：
+    [ime] 输入法在 → 按返回
+    [back 1] wechat_chat      ← 输入法收起了，但页面没变，我当成失败
+    [back 2] wechat_list      ← 又多按一次
+
+真相：
+    第一次返回只收输入法（页面不变）
+    第二次返回才退页面
+
+所以「输入法在」时，必须预期「第一次返回不改变页面」，
+而不是把它当失败。
+
+正确流程：
+    if 输入法在:
+        按返回                      # 收输入法
+        确认输入法消失（不要求页面变）
+    按返回                          # 退页面
+    确认到列表
+
+这样最多 2 次返回，且不会多按。
+"""
+
+import os
+import base64
+import re
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
+sys.stdout.reconfigure(encoding='utf-8')
+
+import uiautomator2 as u2
+
+def _find_adb():
+    """三级查找 adb：环境变量 → 常见位置 → PATH。"""
+    import os
+    import shutil
+
+    env = os.environ.get('FISH_PHONE_ADB')
+    if env and os.path.isfile(env):
+        return env
+
+    candidates = [
+        os.path.expanduser('~/AppData/Local/Android/Sdk/platform-tools/adb.exe'),
+        r'C:\platform-tools\adb.exe',
+        '/usr/bin/adb',
+        '/usr/local/bin/adb',
+    ]
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+
+    found = shutil.which('adb')
+    if found:
+        return found
+
+    return 'adb'          # 交给 PATH，报错时是清晰的「找不到 adb」
+
+
+ADB = _find_adb()
+SERIAL = os.environ.get('FISH_PHONE_SERIAL', '<你的设备序列号>')
+
+def _require_serial():
+    """启动时校验设备序列号，缺了立刻给指引。
+
+    为什么要在启动时检查：
+        如果不检查，SERIAL 会是一个占位符字符串，
+        报错变成 "device <你的设备序列号> not online"。
+        新手会以为手机没连上，去查 USB —— 实际是没配环境变量。
+        在这里拦住，错误信息直接指向该做的事。
+    """
+    if not SERIAL or '<' in SERIAL or '你的' in SERIAL:
+        raise SystemExit(
+            '\n未配置设备序列号。\n'
+            '\n  1. 插上手机，运行：adb devices\n'
+            '  2. 拿到第一列（形如 你的序列号）\n'
+            '  3. 设置环境变量：\n'
+            '       PowerShell:  $env:FISH_PHONE_SERIAL = "那个值"\n'
+            '       bash:        export FISH_PHONE_SERIAL=那个值\n'
+            '\n  也可以先跑 python scripts/check_env.py 看缺什么。\n'
+        )
+
+
+_require_serial()
+
+# 设环境变量：$env:FISH_PHONE_SERIAL = 'adb devices 里那个'
+# 或用参数传入。这里是默认值，别人拿到代码要先改这个。
+ATTR = re.compile(r'([\w-]+)="([^"]*)"')
+
+IME_MARKERS = ('ADB Keyboard', 'ADBKeyboard', 'InputMethod', '输入法')
+IME_ZONE_Y = 2100
+
+T = {}
+_conn = {'dev': None}
+
+
+def tick(k, t0):
+    T.setdefault(k, []).append((time.perf_counter() - t0) * 1000)
+
+
+def su(cmd, timeout=30):
+    return subprocess.run([ADB, '-s', SERIAL, 'shell', f'su -c "{cmd}"'],
+                          capture_output=True, timeout=timeout,
+                          encoding='utf-8', errors='replace')
+
+
+def ensure_awake():
+    """确保屏幕亮着。
+
+    实测：屏幕休眠时 dump 返回空 XML，mCurrentFocus=null，
+    所有操作都会失败。这是长跑时最容易撞到的问题之一
+    （设备自动息屏，尤其是我在等用户回复的间隙）。
+
+    注意：keyevent 212 是 KEYCODE_WAKEUP，不需要 root 也能用，
+    但这里统一走 root，避免个别 ROM 的权限差异。
+    """
+    r = su('dumpsys power 2>/dev/null | grep -m1 mWakefulness=')
+    out = (r.stdout or '') + (r.stderr or '')
+    if 'Asleep' in out:
+        su('input keyevent KEYCODE_WAKEUP')
+        time.sleep(0.6)
+        return True
+    return False
+
+
+def dev():
+    if _conn['dev'] is None:
+        _conn['dev'] = u2.connect(SERIAL)
+    return _conn['dev']
+
+
+def dump(retries=2):
+    last = None
+    for _ in range(retries + 1):
+        try:
+            t0 = time.perf_counter()
+            x = dev().dump_hierarchy()
+            # 空 XML 通常意味着屏幕休眠或界面混乱
+            if not x or len(x) < 200:
+                ensure_awake()
+                time.sleep(0.5)
+                x = dev().dump_hierarchy()
+            tick('dump', t0)
+            return x
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            print('    [dump 失败] %r' % (str(exc)[:50],))
+            su('pkill -f uiautomator')
+            time.sleep(0.8)
+            _conn['dev'] = None
+    raise RuntimeError('dump 失败: %r' % last)
+
+
+def nodes(xml):
+    out = []
+    for m in re.finditer(r'<node ([^>]+?)/?>', xml, re.S):
+        a = dict(ATTR.findall(m.group(1)))
+        b = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', a.get('bounds', ''))
+        if b:
+            out.append({
+                'text': a.get('text', ''),
+                'cls': a.get('class', ''),
+                'rid': a.get('resource-id', ''),
+                'clickable': a.get('clickable') == 'true',
+                'bounds': tuple(int(v) for v in b.groups()),
+            })
+    return out
+
+
+def classify(xml):
+    if 'com.tencent.mm:id/' not in xml:
+        return 'not_wechat'
+    if 'android.widget.EditText' in xml:
+        return 'wechat_chat'
+    if 'com.tencent.mm:id/kbq' in xml:
+        return 'wechat_list'
+    if '微信(' in xml or '通讯录' in xml:
+        return 'wechat_list'
+    return 'wechat_other'
+
+
+def ime_visible(xml):
+    for n in nodes(xml):
+        if n['bounds'][1] < IME_ZONE_Y:
+            continue
+        for marker in IME_MARKERS:
+            if marker in n['text']:
+                return True, n['text']
+    return False, None
+
+
+def wait_for(cond, timeout=2.0, interval=0.2, wait_first=0.3):
+    if wait_first > 0:
+        time.sleep(wait_first)
+    deadline = time.monotonic() + timeout
+    last = ''
+    while True:
+        xml = dump()
+        last = xml
+        if cond(xml):
+            return xml, True
+        if time.monotonic() >= deadline:
+            return last, False
+        time.sleep(interval)
+
+
+def goto_list(verbose=True):
+    """返回会话列表。
+
+    关键修正：输入法在时，第一次返回不改变页面是正常的，
+    不当成失败，而是「收输入法成功」。
+    """
+    xml = dump()
+    k = classify(xml)
+    if verbose:
+        print('    [probe] %s' % k)
+    if k == 'wechat_list':
+        return xml
+
+    if k == 'not_wechat':
+        su('am start -n com.tencent.mm/.ui.LauncherUI')
+        xml, _ = wait_for(lambda x: classify(x) in ('wechat_list', 'wechat_chat'),
+                          timeout=3.0, wait_first=1.5)
+        if classify(xml) == 'wechat_list':
+            return xml
+
+    # 第 0 步：如果输入法在，先单独收它
+    if k == 'wechat_chat':
+        has_ime, marker = ime_visible(xml)
+        if has_ime:
+            if verbose:
+                print('    [ime] 输入法在 (%r)，先收它' % marker)
+            su('input keyevent 4')
+            xml, ok = wait_for(lambda x: not ime_visible(x)[0],
+                               timeout=1.2, wait_first=0.45)
+            if verbose:
+                print('    [ime] 收起%s' % ('成功' if ok else '失败'))
+            k = classify(xml)
+            if k == 'wechat_list':
+                return xml
+
+    # 现在按返回应该能退页面
+    for i in range(3):
+        su('input keyevent 4')
+        xml, ok = wait_for(lambda x: classify(x) == 'wechat_list',
+                           timeout=1.8, wait_first=0.35)
+        k = classify(xml)
+        if verbose:
+            print('    [back %d] %s' % (i + 1, k))
+        if k == 'wechat_list':
+            return xml
+        if k == 'not_wechat':
+            su('am start -n com.tencent.mm/.ui.LauncherUI')
+            xml, _ = wait_for(lambda x: classify(x) == 'wechat_list',
+                              timeout=3.0, wait_first=1.5)
+            if classify(xml) == 'wechat_list':
+                return xml
+        # 如果又冒出输入法，再收一次
+        has_ime, _ = ime_visible(xml)
+        if has_ime:
+            su('input keyevent 4')
+            xml, _ = wait_for(lambda x: not ime_visible(x)[0],
+                              timeout=1.2, wait_first=0.45)
+
+    return xml
+
+
+def parse_list(xml):
+    ns = nodes(xml)
+    heads, times, previews = [], {}, []
+    for n in ns:
+        rid = n['rid'].split('/')[-1] if n['rid'] else ''
+        y, t = n['bounds'][1], n['text'].strip()
+        if rid == 'kbq' and t:
+            heads.append((y, t))
+        elif rid == 'otg' and t:
+            times[y] = t
+        elif rid == 'ht5' and t:
+            previews.append((y, t))
+    heads.sort()
+    rows = []
+    for i, (y, name) in enumerate(heads):
+        nxt = heads[i + 1][0] if i + 1 < len(heads) else 10 ** 9
+        rows.append({
+            'name': name,
+            'preview': next((t for py, t in previews if y <= py < nxt), None),
+            'y': y,
+        })
+    return rows
+
+
+def click_row(xml, row):
+    ns = nodes(xml)
+    y = row['y']
+    cands = [n for n in ns
+             if n['clickable'] and n['bounds'][1] <= y <= n['bounds'][3]
+             and (n['bounds'][2] - n['bounds'][0]) > 432]
+    if not cands:
+        return False
+    cands.sort(key=lambda n: (n['bounds'][3] - n['bounds'][1]) * (n['bounds'][2] - n['bounds'][0]))
+    b = cands[0]['bounds']
+    t0 = time.perf_counter()
+    su(f'input tap {(b[0]+b[2])//2} {(b[1]+b[3])//2}')
+    tick('tap', t0)
+    return True
+
+
+def chat_info(xml):
+    ns = nodes(xml)
+    msgs = sorted((n['bounds'][1], n['text']) for n in ns
+                  if n['rid'].endswith('/bkl') and n['text'].strip())
+    senders = sorted((n['bounds'][1], n['text']) for n in ns
+                     if n['rid'].endswith('/brc') and n['text'].strip())
+    edits = [n for n in ns if 'EditText' in n['cls']]
+    return {
+        'msgs': msgs,
+        'senders': [t for _, t in senders],
+        'input_top': edits[0]['bounds'][1] if edits else None,
+        'edit': edits[0] if edits else None,
+    }
+
+
+def clean(s):
+    return (s or '').replace('&#10;', '').replace('\n', '').replace('\u200b', '').strip()
+
+
+def box_text(xml):
+    i = chat_info(xml)
+    return clean(i['edit']['text']) if i['edit'] else ''
+
+
+def check_input(msg):
+    """发送前检查文本里有没有会被微信改写的字符。
+
+    实测（2026-12-03）——关键区分是「全角」还是「半角」：
+
+        半角（ASCII）          全角（中文标点）
+        '<'  U+003C → '&lt;'    '＜' U+FF1C → 原样 ✅
+        '>'  U+003E → '&gt;'    '＞' U+FF1E → 原样 ✅
+        '&'  U+0026 → '&amp;'   '＆' U+FF06 → 原样 ✅
+        '"'  U+0022 → 输入框空   '“”' U+201C/D → 原样 ✅
+        "'"  U+0027 → 原样      '＇' U+FF07 → 原样 ✅
+
+    为什么人肉打字没这个问题：
+        微信输入法打出来的是全角字符，我们程序传的是半角 ASCII。
+        看起来一样，码位不同。
+
+    转义不在我们这一侧：
+        base64 编码干净、broadcast 传参干净、
+        ADBKeyboard 的 dex 里没有任何 escape/html 代码（只有 Base64.decode → commitText）
+        → 是微信自己的 InputConnection 对半角 ASCII 做了 HTML 转义
+
+    所以只能在这里拦住。宁可报错，不要静默改写。
+    """
+    # 半角字符 → 微信会改写成什么
+    ESCAPED = {'<': '&lt;', '>': '&gt;', '&': '&amp;'}
+    BREAKS = {'"': '会让输入框变空'}
+
+    # 可以替代的全角字符（实测能原样发出去）
+    FULLWIDTH = {'<': '＜', '>': '＞', '&': '＆', '"': '＂'}
+
+    bad = [c for c in msg if c in ESCAPED]
+    if bad:
+        # 逐个字符替换，不要用 str.replace 链式调用 ——
+        # 先换 '<' 成 '&lt;' 之后，里面的 '&' 会被下一轮再换成 '&amp;lt;'。
+        will = ''.join(ESCAPED.get(c, c) for c in msg)
+        fix = ''.join(FULLWIDTH.get(c, c) for c in msg)
+        return {
+            'safe': False,
+            'chars': bad,
+            'reason': '半角字符会被微信转义',
+            'will_send_as': will,
+            'suggestion': fix,
+        }
+
+    broken = [c for c in msg if c in BREAKS]
+    if broken:
+        fix = ''.join(FULLWIDTH.get(c, c) for c in msg)
+        return {
+            'safe': False,
+            'chars': broken,
+            'reason': '半角双引号会让输入框变空，发送必然失败',
+            'will_send_as': '',
+            'suggestion': fix,
+        }
+
+    return {'safe': True, 'chars': [], 'reason': '', 'will_send_as': msg,
+            'suggestion': None}
+
+
+def send(target, msg, dry=False, verbose=True, go_home=True, return_info=False,
+         force=False):
+    """发送一条消息。
+
+    Args:
+        target: 会话名，精确匹配。
+        msg: 要发的内容。
+        dry: 只走到「输入完成」，不点发送。
+        verbose: 打印过程。
+        go_home: 发送成功后回到会话列表。
+        return_info: 返回 dict 而不是 bool。发送流程里带了两次检测，
+                     结果通过 dict 交给调用方。
+        force: 跳过特殊字符检查。只在明确知道后果时用。
+
+    特殊字符会被微信改写（实测）：
+        '<' '>' '&'  →  静默变成 &lt; &gt; &amp;
+        '"'          →  输入框清空，发送失败
+        所以默认拦下来，避免「看起来发送成功、对方收到乱码」。
+
+    两次检测（对应「发」这一层的职责）：
+        检测 1  点发送之前 —— 打字期间到达的消息此刻都在屏幕上
+        检测 2  点发送之后 —— 对比差集，找出被自己的消息顶出可视区的
+        结果放在 info['missing'] 里，是「需要补的文本」
+
+    为什么检测放在这里：
+        发是离「漏读状态」最近的地方。打字那几秒占着前台，
+        收的两条通道（列表预览、通知）在这段时间都失效。
+        而发送前后本来就要 dump，检测不额外花钱。
+
+    为什么默认回家：
+        微信在前台盯着某个聊天页时，那个会话的新消息通知会被微信主动撤回
+        （numRemovedByApp，实测确认）。通知通道就收不到了。
+        回到列表后前台不是任何聊天页，所有会话的通知都能正常推送。
+
+    为什么不自己按返回：
+        goto_list 处理了「输入法面板存在时，第一次返回只收键盘不退页面」
+        这个坑（实测：键盘开着时按返回，页面不变）。
+    """
+    t_all = time.perf_counter()
+
+    def log(*a):
+        if verbose:
+            print(*a)
+
+    def fail(why):
+        """统一的失败返回，保持 return_info 的返回类型一致。"""
+        if return_info:
+            return {'sent': False, 'missing': [], 'error': why,
+                    'before_count': 0, 'after_count': 0, 'gap': False}
+        return False
+
+    # 发送前先查特殊字符：微信会静默改写，宁可报错也别让对方看到乱码
+    if not force:
+        chk = check_input(msg)
+        if not chk['safe']:
+            log('  ❌ 文本含 %r：%s' % (chk['chars'], chk['reason']))
+            if chk['will_send_as']:
+                log('     对方会看到: %r' % chk['will_send_as'])
+            log('     要绕过检查用 force=True')
+            return fail('特殊字符: %s' % chk['reason'])
+
+    # 起点检查：屏幕必须亮着
+    if ensure_awake():
+        log('  [wake] 屏幕原本休眠，已唤醒')
+
+    log('=== 1. 回列表 ===')
+    xml = goto_list(verbose=verbose)
+    if classify(xml) != 'wechat_list':
+        log('  ❌ 到不了列表')
+        return fail('到不了列表')
+    rows = parse_list(xml)
+    row = next((r for r in rows if r['name'] == target), None)
+    if not row:
+        log('  ❌ 无精确匹配 %r，当前: %r' % (target, [r['name'] for r in rows]))
+        return fail('会话不存在')
+    log('  ✓ %r 预览=%r' % (row['name'], row['preview']))
+
+    log('')
+    log('=== 2. 进会话 ===')
+    if not click_row(xml, row):
+        log('  ❌ 无可点击容器')
+        return fail('点不到会话')
+    xml, _ = wait_for(lambda x: classify(x) == 'wechat_chat',
+                      timeout=2.5, wait_first=0.85)
+    if classify(xml) != 'wechat_chat':
+        log('  ❌ 没进聊天页')
+        return fail('进不去会话')
+    info = chat_info(xml)
+    if not info['edit']:
+        log('  ❌ 没有输入框')
+        return fail('没有输入框')
+    log('  ✓ 聊天页，发送者 %r' % (info['senders'][-3:] or '(无)'))
+
+    log('')
+    log('=== 3. 输入 ===')
+    b = info['edit']['bounds']
+    t0 = time.perf_counter()
+    su(f'input tap {(b[0]+b[2])//2} {(b[1]+b[3])//2}')
+    tick('tap', t0)
+    t0 = time.perf_counter()
+    su('am broadcast -a ADB_CLEAR_TEXT')
+    tick('clear', t0)
+    t0 = time.perf_counter()
+    su(f'am broadcast -a ADB_CLEAR_TEXT')        # 双保险：连发两次清空
+    tick('clear', t0)
+    su(f'am broadcast -a ADB_INPUT_B64 --es msg '
+       f'{base64.b64encode(msg.encode()).decode()}')
+    tick('type', t0)
+
+    xml, _ = wait_for(lambda x: msg in box_text(x), timeout=2.0, wait_first=0.15)
+    box = box_text(xml)
+    if msg not in box:
+        log('  ❌ 输入失败: %r' % box)
+        return fail('输入失败')
+    log('  ✓ 输入: %r' % box)
+
+    if dry:
+        su('am broadcast -a ADB_CLEAR_TEXT')
+        log('  (dry run)')
+        if go_home:
+            _go_home_after(log)
+        if return_info:
+            return {'sent': True, 'dry': True, 'missing': [],
+                    'before_count': 0, 'after_count': 0, 'gap': False}
+        return True
+
+    log('')
+    log('=== 4. 发送 ===')
+
+    # ---- 检测点 1：点发送之前 ----
+    # 此时屏幕上已经是「打字期间到达的全部消息」。
+    # 这是整个流程里唯一能看到它们的时刻 —— 发送后自己的消息会把它们顶上去。
+    before_send = _snapshot_msgs(xml)
+    log('  [检测1] 发送前屏幕上有 %d 条' % len(before_send))
+
+    btn = next((n for n in nodes(xml) if n['text'].strip() == '发送'), None)
+    if btn:
+        b = btn['bounds']
+        t0 = time.perf_counter()
+        su(f'input tap {(b[0]+b[2])//2} {(b[1]+b[3])//2}')
+        tick('tap', t0)
+    else:
+        su('input keyevent 66')
+
+    xml, _ = wait_for(lambda x: not box_text(x), timeout=2.0, wait_first=0.3)
+
+    info = chat_info(xml)
+    box_now = box_text(xml)
+    itop = (info['input_top'] or 2248 * 7 // 8) - 40
+    in_msg = [(y, t) for y, t in info['msgs'] if msg in t and y < itop]
+
+    log('  输入框: %r' % box_now)
+    log('  消息区命中: %d' % len(in_msg))
+    for y, t in in_msg:
+        log('    %r y=%d < %d' % (t[:24], y, itop))
+
+    ok = bool(in_msg) and not box_now
+
+    # ---- 检测点 2：点发送之后 ----
+    # 对比两次快照，找出「发送前有、发送后没了」的 —— 那些被我的消息顶出去了。
+    after_send = _snapshot_msgs(xml)
+    missing = _diff_msgs(before_send, after_send, exclude=msg)
+    log('  [检测2] 发送后有 %d 条，被顶出 %d 条'
+        % (len(after_send), len(missing)))
+    for t in missing:
+        log('    ⚠ 被顶出: %r' % t[:40])
+
+    log('')
+    log('%s 总耗时 %.0f ms' % ('✅ 已发送' if ok else '❌ 未确认',
+                               (time.perf_counter() - t_all) * 1000))
+
+    # 只有发送成功才回家：失败时留在原地，方便下一步诊断。
+    if ok and go_home:
+        _go_home_after(log)
+
+    if return_info:
+        return {
+            'sent': ok,
+            'missing': missing,
+            'before_count': len(before_send),
+            'after_count': len(after_send),
+            'gap': bool(missing),
+        }
+    return ok
+
+
+def _snapshot_msgs(xml):
+    """当前会话可视区的消息文本，按 y 从上到下。"""
+    out = []
+    for n in nodes(xml):
+        if n['rid'].endswith('/bkl') and n['text'].strip():
+            out.append({'text': n['text'], 'y': n['bounds'][1]})
+    out.sort(key=lambda m: m['y'])
+    return out
+
+
+def _diff_msgs(before, after, exclude=None):
+    """before 里有、after 里没有的（= 被顶出可视区的）。
+
+    排除自己刚发的那条（它本来就不在 before 里，但保险起见）。
+
+    注意用「多重集」计数，不是 set —— 重复文本很常见
+    （连着两个"嗯"），用 set 会把第二个当成"没有"。
+    """
+    from collections import Counter
+
+    after_counter = Counter(m['text'] for m in after)
+    out = []
+    for m in before:
+        t = m['text']
+        if exclude and t == exclude:
+            continue
+        if after_counter[t] > 0:
+            after_counter[t] -= 1
+            continue
+        out.append(t)
+    return out
+
+
+def _go_home_after(log):
+    """发送后的回家动作。
+
+    单独抽出来是为了让「回家失败」只影响日志，不影响 send 的返回值：
+    消息已经发出去了，回家是附加动作。
+
+    为什么不直接调 goto_list：
+        发送后键盘开着，goto_list 会先按一次返回「收键盘」。
+        但如果此时已经在列表（比如 dry run 之后被外部切走了），
+        那次返回就把微信退到后台了。
+        所以这里每一步都重新判定页面，不假设起点是聊天页。
+    """
+    log('')
+    log('=== 5. 回家 ===')
+    t0 = time.perf_counter()
+
+    xml = dump()
+    k = classify(xml)
+
+    # 已经在列表，什么都不做
+    if k == 'wechat_list':
+        ms = (time.perf_counter() - t0) * 1000
+        log('  ✓ 已在列表（%.0f ms）' % ms)
+        tick('home', t0)
+        return True
+
+    # 不在微信，拉起来
+    if k == 'not_wechat':
+        su('am start -n com.tencent.mm/.ui.LauncherUI')
+        xml, _ = wait_for(lambda x: classify(x) in ('wechat_list', 'wechat_chat'),
+                          timeout=3.0, wait_first=1.5)
+        k = classify(xml)
+        if k == 'wechat_list':
+            ms = (time.perf_counter() - t0) * 1000
+            log('  ✓ 已回列表（重开微信，%.0f ms）' % ms)
+            tick('home', t0)
+            return True
+        if k != 'wechat_chat':
+            log('  ⚠ 不在聊天页也不在列表（%s）' % k)
+            return False
+
+    # 在聊天页：键盘开着时第一次返回只收键盘，所以最多按两次，
+    # 每次按完都重新判定，不预设「第一次一定无效」。
+    #
+    # 实测（_probe_home4.py + 压测）：
+    #   按键本身     120-144ms
+    #   界面切换      约 200ms 内完成
+    #   全量 dump     400-600ms（主要成本）
+    #
+    # 关键：这里用「单次 dump」而不是 wait_for 轮询。
+    # 轮询在没命中时会立刻再 dump 一次，白花 400ms；
+    # 而界面切换 200ms 就完成了，等 200ms 后 dump 一次就能拿到正确结果。
+    for i in range(2):
+        su('input keyevent 4')
+        time.sleep(0.20)
+
+        xml = dump()
+        k = classify(xml)
+
+        if k == 'wechat_list':
+            ms = (time.perf_counter() - t0) * 1000
+            log('  ✓ 已回列表（按 %d 次，%.0f ms）' % (i + 1, ms))
+            tick('home', t0)
+            rows = parse_list(xml)
+            for r in rows[:3]:
+                log('    %-14r %r' % (r['name'], (r['preview'] or '')[:30]))
+            return True
+
+        # 退过头了
+        if k == 'not_wechat':
+            su('am start -n com.tencent.mm/.ui.LauncherUI')
+            xml, _ = wait_for(lambda x: classify(x) == 'wechat_list',
+                              timeout=3.0, wait_first=1.5)
+            if classify(xml) == 'wechat_list':
+                ms = (time.perf_counter() - t0) * 1000
+                log('  ✓ 已回列表（重开微信，%.0f ms）' % ms)
+                tick('home', t0)
+                return True
+            break
+
+    ms = (time.perf_counter() - t0) * 1000
+    log('  ⚠ 没回到列表（当前 %s，%.0f ms）' % (classify(xml), ms))
+    return False
+
+
+if __name__ == '__main__':
+    target = sys.argv[1] if len(sys.argv) > 1 else '目标会话'
+    msg = sys.argv[2] if len(sys.argv) > 2 else '测试v12'
+    dry = '--dry' in sys.argv
+    ok = send(target, msg, dry=dry)
+    print()
+    for k, v in T.items():
+        print('  %-6s %6.0f ms (n=%d)' % (k, sum(v) / len(v), len(v)))
+    sys.exit(0 if ok else 1)

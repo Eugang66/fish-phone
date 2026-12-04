@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""读：正常聆听 + 断层补拉。
+
+属于「读」这一层。它不依赖发送 —— 鱼可以一直不说话，只读。
+
+两个入口：
+  listen(chat)        进会话读一次可视区，和上次比对，报告连续性
+  catchup(chat)       发现断层时，滚上去追到上次读到的位置就停
+
+补拉为什么能停：
+  用重叠检测判断「滚到哪里和上次读到的接上了」。
+  接上就停，不数条数 —— 因为可视区条数会浮动（4-9 条）。
+
+为什么补完要回家：
+  滚动会改变会话位置，回家再进来自动回到最新（实测）。
+  顺带把「会话内通知被撤」的状态也恢复了。
+"""
+
+import json
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
+sys.stdout.reconfigure(encoding='utf-8')
+
+import send_v12 as V
+
+STATE = Path(str(Path(__file__).parent) + r'\.listen_state.json')
+
+# 滚动参数（实测出来的）
+SCROLL_DISTANCE = 900       # 一次滚多远
+SCROLL_DURATION = 300       # 滚多久
+SCROLL_SETTLE = 0.25        # 滚完等多久再读
+
+# 手指从上方划到下方 = 内容上移 = 看更早的消息
+# 反过来（下划到上）是回底部。实测确认过。
+SWIPE_TO_OLDER = 'input swipe 540 300 540 {end} 300'
+
+
+# ---------------------------------------------------------------------------
+# 读
+# ---------------------------------------------------------------------------
+
+def read_visible(xml=None):
+    """读当前会话可视区的消息，按 y 从上到下。"""
+    if xml is None:
+        xml = V.dump()
+
+    msgs = []
+    for n in V.nodes(xml):
+        if n['rid'].split('/')[-1] == 'bkl' and n['text'].strip():
+            msgs.append({'text': n['text'], 'y': n['bounds'][1]})
+
+    msgs.sort(key=lambda m: m['y'])
+    return msgs
+
+
+def enter_chat(name):
+    """从列表进指定会话。"""
+    if V.classify(V.dump()) != 'wechat_list':
+        V.goto_list(verbose=False)
+
+    xml = V.dump()
+    if V.classify(xml) != 'wechat_list':
+        return False
+
+    rows = V.parse_list(xml)
+    row = next((r for r in rows if r['name'] == name), None)
+    if not row:
+        return False
+
+    V.click_row(xml, row)
+    V.wait_for(lambda x: V.classify(x) == 'wechat_chat',
+               timeout=2.5, wait_first=0.9)
+    return V.classify(V.dump()) == 'wechat_chat'
+
+
+def go_home():
+    """回列表。回家后重进会话会回到最新位置（实测）。"""
+    if V.classify(V.dump()) == 'wechat_list':
+        return True
+    for _ in range(2):
+        V.su('input keyevent 4')
+        time.sleep(0.22)
+        if V.classify(V.dump()) == 'wechat_list':
+            return True
+    return False
+
+
+def unread_count(name):
+    """读某个会话的未读数。没有就返回 None。
+
+    注意：o_u 只在「进会话之前」有意义。进过会话就归零了。
+    """
+    if V.classify(V.dump()) != 'wechat_list':
+        return None
+
+    xml = V.dump()
+    ns = V.nodes(xml)
+    for n in ns:
+        if n['rid'].split('/')[-1] != 'kbq' or n['text'].strip() != name:
+            continue
+        y = n['bounds'][1]
+        for m in ns:
+            if (m['rid'].split('/')[-1] == 'o_u'
+                    and abs(m['bounds'][1] - (y - 17)) < 25):
+                return m['text'].strip()
+        return None
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 状态
+# ---------------------------------------------------------------------------
+
+def load_state():
+    try:
+        return json.loads(STATE.read_text('utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_state(state):
+    try:
+        STATE.write_text(json.dumps(state, ensure_ascii=False, indent=2),
+                         encoding='utf-8')
+    except OSError:
+        pass
+
+
+def get_prev(name):
+    """取上次读到的消息。"""
+    return load_state().get(name, {}).get('messages', [])
+
+
+def put_state(name, messages, o_u=None):
+    state = load_state()
+    state[name] = {
+        'messages': messages[-60:],
+        'at': int(time.time() * 1000),
+        'o_u': o_u,
+        'lastText': messages[-1]['text'] if messages else None,
+    }
+    save_state(state)
+
+
+# ---------------------------------------------------------------------------
+# 聆听
+# ---------------------------------------------------------------------------
+
+def listen(name, verbose=True):
+    """进会话读一次，和上次比对。
+
+    返回:
+      gap_level  'none' 连续 / 'first' 首次 / 'self' 自己动作导致 / 'real' 真断层
+      gap        gap_level != 'none'
+    """
+    import overlap as OV
+
+    base_o_u = unread_count(name)   # 进会话前读，进来就没了
+
+    if not enter_chat(name):
+        if verbose:
+            print(f'❌ 进不去会话 {name!r}')
+            print()
+            print('   可能的原因：')
+            print('     · 会话名不对（要和微信列表里完全一致，含空格和表情）')
+            print('     · 微信不在前台')
+            print('     · 屏幕上没有这个会话（需要往下翻）')
+            # 顺手报一下当前有哪些会话，省得再跑一次
+            try:
+                if V.classify(V.dump()) == 'wechat_list':
+                    rows = V.parse_list(V.dump())
+                    names = [r['name'] for r in rows]
+                    print()
+                    print(f'   当前列表里有: {names}')
+            except Exception:
+                pass
+        return {'chat': name, 'error': '进不去会话'}
+
+    cur = read_visible()
+    if not cur:
+        if verbose:
+            print(f'❌ {name!r} 读不到消息')
+            print()
+            print('   可能的原因：')
+            print('     · 这类会话没有消息节点（如「公众号」）')
+            print('     · 会话是空的')
+        go_home()
+        return {'chat': name, 'error': '读不到消息', 'count': 0}
+
+    prev = get_prev(name)
+    k, direction, offset = OV.find_overlap(prev, cur)
+
+    if not prev:
+        gap, reason = 'first', '首次读取，没有可比对象'
+    elif k > 0:
+        gap, reason = 'none', '和上次接得上'
+    else:
+        # 接不上，区分「自己动作导致上推」和「真的漏了」
+        last_prev = prev[-1]['text']
+        if any(m['text'] == last_prev for m in cur):
+            gap, reason = 'self', '上次最后一条仍在可视区'
+        else:
+            gap, reason = 'real', '上次最后一条已不在可视区'
+
+    merged = OV.merge(prev, cur, k, direction, offset)
+    put_state(name, merged, base_o_u)
+
+    result = {
+        'chat': name,
+        'count': len(cur),
+        'overlap': k,
+        'direction': direction,
+        'offset': offset,
+        'gap': gap != 'none',
+        'gap_level': gap,
+        'gap_reason': reason,
+        'messages': [m['text'] for m in cur],
+        'merged_count': len(merged),
+        'baseline_o_u': base_o_u,
+    }
+
+    if verbose:
+        print(f'=== {name} ===')
+        print(f'  读到 {len(cur)} 条:')
+        for m in cur:
+            print(f'    {m["text"][:52]!r}')
+        print()
+        print(f'  进会话前 o_u: {base_o_u or "（无未读）"}')
+
+        if gap == 'first':
+            print('  重叠: — （首次读取）')
+        elif gap == 'none':
+            shift = f'（错位 {offset} 条）' if offset else ''
+            print(f'  重叠: {k} 条（{direction}）{shift} ✅ 连续')
+            print(f'        合并后共 {len(merged)} 条')
+        elif gap == 'self':
+            print('  重叠: 0  ⚠ 可能只是自己动作导致的位移')
+            print('        （上次最后一条仍在可视区，不用补）')
+        else:  # real
+            print('  重叠: 0  ❌ 真断层')
+            print('        ' + reason)
+            print()
+            print('        → 调用 catchup() 补：')
+            print(f"          listen.catchup('{name}')")
+
+        if base_o_u:
+            try:
+                un = int(base_o_u)
+                if un > len(cur):
+                    print(f'  ⚠ o_u 说欠 {un} 条，只读到 {len(cur)} 条')
+                else:
+                    print(f'  ✓ o_u({un}) ≤ 读到的({len(cur)})')
+            except ValueError:
+                pass
+
+        print()
+
+    return result
+
+
+def gap_level_label(gap):
+    return {
+        'first': '首次读取',
+        'self': '可能只是自己动作',
+        'real': '真断层',
+    }.get(gap, gap)
+
+
+# ---------------------------------------------------------------------------
+# 补拉
+# ---------------------------------------------------------------------------
+
+def catchup(name, stop_at=None, max_rounds=8, verbose=True):
+    """向上滚动补读更早的消息。
+
+    纯读功能，不需要发消息。鱼一直不说话时也能用。
+
+    Args:
+        stop_at: 出现其中任意一条文本就停。
+                 通常来自 send() 的返回值 info['missing']。
+                 None 表示滚满 max_rounds 次。
+
+        max_rounds: 最多滚几次。每次约 1.2 秒，补 4-5 条。
+
+    锚点怎么定的（这里踩过一个坑）：
+        原来用「状态里最新的那条」当锚点 —— 但回家重进会自动回到最新屏幕，
+        那条永远就在屏幕上，所以永远第一轮就停，rounds 恒为 0。
+
+        正确的锚点应该是「当前屏幕最旧的那条」：
+        要往前延伸，起点是当前能看到的最早一条，
+        滚上去之后，只有当「新看到的内容」覆盖了它，才算接上了。
+
+    停止条件（任一满足）:
+        1. stop_at 里任意一条出现（调用方给的明确目标）
+        2. 连续两次滚不出新内容（到顶了）
+        3. 滚了 max_rounds 次
+
+    返回:
+        caught      补到几条
+        rounds      滚了几次
+        connected   是否命中 stop_at
+        messages    补到的内容（从新到旧）
+    """
+    import overlap as OV
+
+    base_o_u = unread_count(name)
+
+    if not enter_chat(name):
+        if verbose:
+            print(f'❌ 进不去会话 {name!r}')
+            print()
+            print('   可能的原因：')
+            print('     · 会话名不对（要和微信列表里完全一致，含空格和表情）')
+            print('     · 微信不在前台')
+            print('     · 屏幕上没有这个会话（需要往下翻）')
+            # 顺手报一下当前有哪些会话，省得再跑一次
+            try:
+                if V.classify(V.dump()) == 'wechat_list':
+                    rows = V.parse_list(V.dump())
+                    names = [r['name'] for r in rows]
+                    print()
+                    print(f'   当前列表里有: {names}')
+            except Exception:
+                pass
+        return {'chat': name, 'error': '进不去会话'}
+
+    prev = get_prev(name)
+
+    # 要等的锚点集合：只用调用方给的。没给就纯滚次数。
+    anchors = set(stop_at or [])
+
+    harvested = []          # 累积（最新在前，因为我们往上滚）
+    harvested_fps = set()
+    seen_texts = set()
+    rounds = 0
+    connected = False
+    hit = None
+    stalled = 0
+    screen_oldest = None    # 首屏最旧的那条，滚上去后要越过它才算延伸
+
+    t0 = time.perf_counter()
+
+    while rounds < max_rounds:
+        cur = read_visible()
+        if not cur:
+            break
+
+        if screen_oldest is None:
+            # 首屏：记住最旧那条，作为「延伸起点」
+            screen_oldest = cur[0]['text']
+
+        batch_fps = OV.fingerprint(cur)
+        added = 0
+        for m, fp in zip(cur, batch_fps):
+            if fp not in harvested_fps:
+                harvested_fps.add(fp)
+                harvested.append(m)
+                added += 1
+            seen_texts.add(m['text'])
+
+        # 命中调用方给的锚点就停
+        if anchors:
+            found = [t for t in anchors if t in seen_texts]
+            if found:
+                connected = True
+                hit = found[0]
+                break
+
+        # 没新内容 → 到头了
+        if added == 0:
+            stalled += 1
+            if stalled >= 2:
+                break
+        else:
+            stalled = 0
+
+        # 往上滚（手指从上往下划 = 看更早）
+        V.su(SWIPE_TO_OLDER.format(end=300 + SCROLL_DISTANCE))
+        time.sleep(SCROLL_SETTLE)
+        rounds += 1
+
+    elapsed = (time.perf_counter() - t0) * 1000
+
+    # 回家：回到最新，顺便恢复通知
+    go_home()
+
+    # 把补到的内容写回状态
+    if harvested:
+        chronological = list(reversed(harvested))
+        merged = OV.merge_scrolled_back(prev, chronological)
+        put_state(name, merged, base_o_u)
+
+    miss = [t for t in (stop_at or []) if t not in seen_texts]
+
+    if verbose:
+        print(f'=== catchup {name} ===')
+        print(f'  滚了 {rounds} 次，{elapsed:.0f}ms')
+        print(f'  补到 {len(harvested)} 条')
+        if screen_oldest:
+            print(f'  延伸起点（首屏最旧）: {screen_oldest[:42]!r}')
+        if anchors:
+            if connected:
+                print(f'  命中锚点: ✅ {hit[:42]!r}')
+            else:
+                print(f'  命中锚点: ❌ 滚了 {rounds} 次没找到')
+        if stop_at:
+            print(f'  要找的 {len(stop_at)} 条里，补到 '
+                  f'{len(stop_at) - len(miss)} 条')
+            for t in miss:
+                print(f'    ⚠ 没找到: {t[:42]!r}')
+        if harvested:
+            print(f'  最早补到: {harvested[-1]["text"][:44]!r}')
+        print()
+
+    return {
+        'chat': name,
+        'caught': len(harvested),
+        'rounds': rounds,
+        'connected': connected,
+        'hit': hit,
+        'elapsed_ms': elapsed,
+        'messages': [m['text'] for m in harvested],
+        'missing': miss,
+        'baseline_o_u': base_o_u,
+    }
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main():
+    """CLI 入口。
+
+    退出码语义（给 AI 看的，比输出文本更重要）：
+        0   成功（读到了消息 / 补拉完成）
+        1   用法错误（没有参数、子命令不认识）
+        2   运行失败（进不去会话、读不到消息）
+
+    为什么要区分 2 和 1：
+        AI 判断成败第一看退出码。
+        「参数写错」是它自己可以改的，「进不去会话」多半是环境问题。
+        分开之后它知道该改命令还是该查环境。
+    """
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 1
+
+    cmd = sys.argv[1]
+
+    # read 和 listen 等价。read 更好读（listen.py read 比 listen.py listen 清楚）
+    if cmd in ('listen', 'read'):
+        name = sys.argv[2] if len(sys.argv) > 2 else '目标会话'
+        r = listen(name)
+        if 'error' in r:
+            return 2
+        # 读到了消息，但可能报 gap —— 那不是失败，是信息
+        return 0
+
+    if cmd == 'catchup':
+        name = sys.argv[2] if len(sys.argv) > 2 else '目标会话'
+        r = catchup(name)
+        if 'error' in r:
+            return 2
+        return 0
+
+    # 兼容旧用法：listen.py 群聊A
+    r = listen(cmd)
+    if 'error' in r:
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
