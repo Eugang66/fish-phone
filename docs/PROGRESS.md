@@ -197,12 +197,12 @@ skills/
 └── fish\
     ├── START_HERE.md   6.1 KB  接手入口
     ├── FISH_USAGE_LOG.md 5.5 KB  鱼的第一人称记录
-    └── TEST_ROUND2~6.md        五轮测试报告
+    └── TEST_ROUND2~6.md        六轮测试报告（ROUND1 + 2..6）
 ```
 
 ---
 
-## 七、五轮真机测试
+## 七、真机测试记录（按时间）
 
 | 轮次 | 主题 | 主要发现 |
 |---|---|---|

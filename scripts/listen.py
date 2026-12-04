@@ -513,9 +513,51 @@ def main():
             print()
             print('❌ 缺会话名')
             print()
-            print('   用法: python scripts/listen.py catchup <会话名>')
+            print('   用法: python scripts/listen.py catchup <会话名> [选项]')
+            print()
+            print('   选项：')
+            print('     --stop-at <文本>   滚到出现这段文本就停（可以给多个）')
+            print('     --max-rounds N     最多滚几次（默认 8）')
+            print()
+            print('   不给 --stop-at 就是「无锚点，滚满 N 轮」。')
+            print('   那是最难的一条路径 —— 只在「随便往前翻翻」时用。')
             return 1
-        r = catchup(sys.argv[2])
+
+        name = sys.argv[2]
+        rest = sys.argv[3:]
+
+        # --stop-at 支持多个值，一直到下一个 -- 开头的参数为止
+        stop_at = []
+        max_rounds = 8
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == '--stop-at':
+                i += 1
+                while i < len(rest) and not rest[i].startswith('--'):
+                    stop_at.append(rest[i])
+                    i += 1
+                continue
+            if a == '--max-rounds':
+                i += 1
+                if i < len(rest):
+                    try:
+                        max_rounds = int(rest[i])
+                    except ValueError:
+                        print(f'❌ --max-rounds 需要数字，得到 {rest[i]!r}')
+                        return 1
+                    i += 1
+                    continue
+            print(f'❌ 不认识的选项 {a!r}')
+            return 1
+
+        if stop_at:
+            print(f'锚点 {len(stop_at)} 个，最多滚 {max_rounds} 轮')
+        else:
+            print(f'⚠ 没有 --stop-at，会滚满 {max_rounds} 轮（无锚点模式）')
+        print()
+
+        r = catchup(name, stop_at=stop_at or None, max_rounds=max_rounds)
         return 2 if 'error' in r else 0
 
     # 旧用法兜底：listen.py 群聊A

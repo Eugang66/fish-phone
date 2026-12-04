@@ -48,11 +48,11 @@ AI 判断成败第一看退出码。三个命令的语义一致：
 **gap='real' 不等于失败，退出码仍是 0。**
 断层是信息，不是错误 —— 它表示「这里可能漏了」，然后用 catchup 补。
 
-`
+```
 listen.py read 不存在的会话  → 退出码 2
 listen.py catchup 某会话     → 退出码 0（补到了）
 check_env.py                 → 0 全绿 / 1 有阻塞 / 2 有警告
-`
+```
 
 ---
 
@@ -64,6 +64,12 @@ python scripts/listen.py listen 群聊A
 
 # 补（滚上去找缺失的消息）
 python scripts/listen.py catchup 群聊A
+
+# 带锚点补（推荐）—— 滚到出现这段文本就停，不会白滚
+python scripts/listen.py catchup 群聊A --stop-at "上次读到的最后一条"
+
+# 限制滚动次数（不给 --stop-at 时，默认滚满 8 轮）
+python scripts/listen.py catchup 群聊A --max-rounds 5
 
 # 说（发完自动回家）
 python scripts/send_v12.py 群聊A "内容"
