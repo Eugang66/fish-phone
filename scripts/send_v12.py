@@ -726,12 +726,62 @@ if __name__ == '__main__':
     target = sys.argv[1]
     msg = sys.argv[2]
     dry = '--dry' in sys.argv
-    ok = send(target, msg, dry=dry)
+    r = send(target, msg, dry=dry, return_info=True)
+    ok = bool(r.get('sent'))
     print()
     for k, v in T.items():
         print('  %-6s %6.0f ms (n=%d)' % (k, sum(v) / len(v), len(v)))
 
+    # ---- 机器可读的结论 ----
+    #
+    # 为什么需要这个：
+    #   退出码只有 0/1，而 1 既可能是「参数错」也可能是「环境问题」。
+    #   AGENTS.md 建议 AI「看输出文本判断」，但中文提示改一个字判断就失效。
+    #   所以最后打一行稳定的 key=value，AI 解析这个就行，不用 match 中文。
+    #
+    # 格式固定为：
+    #   RESULT=OK
+    #   RESULT=FAIL reason=<稳定的英文标记> missing=<n>
+    #
+    # reason 的取值（这就是契约，改这里要同步 AGENTS.md）：
+    #   no_such_chat        会话名不存在（多半是名字没换成真的）
+    #   cannot_reach_list   回不到会话列表
+    #   cannot_click        点不到会话行
+    #   cannot_enter        进不去聊天页
+    #   no_input_box        聊天页里找不到输入框
+    #   input_failed        文字没输进去
+    #   bad_chars           文本含会被微信转义的半角字符
+    #   not_verified        走了流程但没确认发出（最危险，可能是假成功）
+    print()
+
+    if ok:
+        print(f'RESULT=OK missing={len(r.get("missing") or [])}')
+        if r.get('missing'):
+            # missing 不是失败，是「发送期间被顶出去的消息」
+            print('MISSING=' + ' | '.join(r['missing']))
+    else:
+        err = r.get('error') or ''
+
+        # 把中文错误映射成稳定标记
+        REASONS = [
+            ('会话不存在', 'no_such_chat'),
+            ('到不了列表', 'cannot_reach_list'),
+            ('点不到会话', 'cannot_click'),
+            ('进不去会话', 'cannot_enter'),
+            ('没有输入框', 'no_input_box'),
+            ('输入失败', 'input_failed'),
+            ('特殊字符', 'bad_chars'),
+        ]
+        reason = 'not_verified'
+        for zh, en in REASONS:
+            if zh in err:
+                reason = en
+                break
+
+        print(f'RESULT=FAIL reason={reason}')
+        print(f'REASON_TEXT={err}')
+
     # 退出码：0 成功 / 1 失败。
-    # AGENTS.md 说本脚本没有 2 —— 这里把「会话不存在」也归到 1，
-    # 因为对调用方来说「没发出去」是同一件事，输出文本里有具体原因。
+    # 本脚本不实现 2 —— 但上面那行 RESULT= 已经把「环境问题 vs 参数问题」
+    # 区分开了，AI 解析那个比解析退出码更准。
     sys.exit(0 if ok else 1)

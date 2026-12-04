@@ -52,7 +52,11 @@ PORT = int(os.environ.get('WECHAT_NOTIFY_PORT', '18790'))
 # 为什么默认保守：这个服务没有鉴权，绑 0.0.0.0 等于同 WiFi 下谁都能读你的微信消息。
 BIND = os.environ.get('WECHAT_NOTIFY_BIND', '127.0.0.1')
 STORE = Path(os.environ.get('WECHAT_NOTIFY_DIR')
-             or Path.home() / '.dsh' / 'wechat-notify')
+             or Path.home() / '.fish-phone' / 'wechat-notify')
+# 为什么不用 ~/.dsh/wechat-notify：
+#   .dsh 是 DSH 的配置目录，插件、profile、会话都存在那儿。
+#   把业务数据（真实聊天记录）混进去，一是污染，二是删 profile 时容易误删。
+#   独立的 ~/.fish-phone/ 更干净，也便于「卸载就删一个目录」。
 MAX_PER_CHAT = int(os.environ.get('WECHAT_NOTIFY_MAX', '1000'))
 
 # 命中这些词的消息会标 important

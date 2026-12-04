@@ -64,15 +64,34 @@ python tests/test_overlap.py
 
 ## 三、能力清单：能做什么
 
+**以下命令全部在仓库根目录执行。**
+
 | 能力 | 命令 | 需要什么 |
 |---|---|---|
 | 搜索会话 / 判断当前页面 | `python scripts/chain.py locate` | 设备 |
 | 发消息 | `python scripts/send_v12.py <会话名> "<内容>"` | 设备 |
-| 批量发 | `python -c "from send_burst import send_burst; send_burst(...)"` | 设备 |
+| 批量发 | 见下面「批量发」 | 设备 |
 | 读会话 | `python scripts/listen.py read <会话名>` | 设备 |
-| 向上补读 | `python scripts/listen.py catchup <会话名>` | 设备 |
+| 向上补读 | `python scripts/listen.py catchup <会话名> [--stop-at 文本] [--max-rounds N]` | 设备 |
 | 收通知 | `python scripts/notify/wechat_notify_server.py` | 无需设备（另开进程） |
 | 读完整历史 | `python scripts/wechat_read/hook_final.py` | 设备 + frida，**会重启微信** |
+
+### 批量发
+
+`send_burst.py` 在 `scripts/` 下，仓库根目录的 Python 找不到它。
+两种写法都行：
+
+```powershell
+# 写法 1：进 scripts 目录
+cd scripts
+python -c "from send_burst import send_burst; send_burst('会话名', ['第一句','第二句'])"
+
+# 写法 2：留在根目录，手动加路径
+python -c "import sys; sys.path.insert(0,'scripts'); from send_burst import send_burst; send_burst('会话名', ['第一句','第二句'])"
+```
+
+**这个坑值得记**：文档里凡是列 `python -c "import xxx"` 的地方，
+都要先确认 xxx 在不在 `sys.path` 里 —— 在根目录执行时，只有根目录在 path 上。
 
 ### 发消息前必须知道
 
@@ -83,17 +102,41 @@ python scripts/send_v12.py <会话名> "内容" --dry
 
 `--dry` 会走完整个流程但不点发送。**这是唯一安全的验证方式。**
 
-### 退出码
+### 退出码与结果标记
+
+**退出码**：
 
 | 脚本 | 0 | 1 | 2 |
 |---|---|---|---|
 | `check_env.py` | 全部就绪 | 有阻塞项 | — |
-| `listen.py` | 成功 | 无参数 | 进不去会话 / 读不到 |
-| `send_v12.py` | 成功 | 失败 | **（未实现）** |
+| `listen.py` | 成功 | 无参数 / 缺会话名 | 进不去会话 / 读不到 |
+| `send_v12.py` | 成功 | 失败 | （未实现，见下） |
 
-⚠️ **`send_v12.py` 没有退出码 2。** 它把所有失败都归为 1，所以看到 1 时
-需要看输出文本判断是「参数错」还是「环境问题」。这是已知缺陷，见
-`docs/test-reports/` 中的记录。
+**`send_v12.py` 的退出码只有 0/1，所以它额外打一行机器可读的标记**：
+
+```
+RESULT=OK missing=2
+MISSING=被顶出的第一条 | 被顶出的第二条
+
+RESULT=FAIL reason=no_such_chat
+REASON_TEXT=会话不存在
+```
+
+`reason` 的取值（**这就是契约**）：
+
+| reason | 含义 | 你该做什么 |
+|---|---|---|
+| `no_such_chat` | 会话名不存在 | 跑 `chain.py locate` 看有哪些 |
+| `cannot_reach_list` | 回不到会话列表 | 查环境 |
+| `cannot_click` | 点不到会话行 | 查环境 |
+| `cannot_enter` | 进不去聊天页 | 查环境 |
+| `no_input_box` | 找不到输入框 | 微信版本可能变了 |
+| `input_failed` | 文字没输进去 | 输入法不是 ADBKeyboard |
+| `bad_chars` | 文本含半角 `<> & "` | 换全角，或确认能接受乱码 |
+| `not_verified` | 走了流程但没确认发出 | **最危险，可能是假成功** |
+
+**解析 `RESULT=` 比解析退出码准，也比 match 中文提示稳。**
+中文提示改一个字就失效，`reason` 的取值是契约，不会随便改。
 
 ---
 
@@ -147,9 +190,12 @@ kbq / bkl / brc / ht5   微信的 resource-id，改了就找不到元素
 ### 容量边界（重要）
 
 ```
-UI 树只能读到可视区，实测 4-14 条（取决于消息高度）
+UI 树只能读到可视区，实测 4-9 条（条数浮动是因为每条消息高度不同）
 超出部分必须向上滚动，否则读不到
 ```
+
+**4-9 是唯一有出处的数字**（`docs/test-reports/TEST_ROUND2.md` 的实测表读到
+4/6/7/9 条）。如果别处看到不同数字，以这里为准，那是文档没同步。
 
 **不要用「条数」判断是否漏读。** 正确的判据是 `before_count == after_count`
 （发送前后条数相同 = 有一条被顶出去了）。
@@ -171,11 +217,28 @@ UI 树只能读到可视区，实测 4-14 条（取决于消息高度）
 
 ### 如果你是 DSH
 
-把 `skills/` 下每个目录复制到 `~/.dsh/skills/`，它们会自动被发现：
-
 ```powershell
-Copy-Item -Recurse skills\* "$env:USERPROFILE\.dsh\skills\"
+# 1. 先建目标目录（不建的话 Copy-Item 会把 SKILL.md 平铺到 skills/ 根下，
+#    造成一个和 01-phone-hardening 同名的重复 skill，覆盖关系不确定）
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.dsh\skills" | Out-Null
+
+# 2. 只复制目录，不复制根下的散文件
+Get-ChildItem skills -Directory |
+    Copy-Item -Destination "$env:USERPROFILE\.dsh\skills" -Recurse
+
+# 3. 自检：必须正好 6 个目录，且每个都有 SKILL.md
+(Get-ChildItem "$env:USERPROFILE\.dsh\skills" -Directory).Count
+Get-ChildItem "$env:USERPROFILE\.dsh\skills" -Directory |
+    ForEach-Object { "$($_.Name): $(Test-Path "$($_.FullName)\SKILL.md")" }
 ```
+
+**为什么不能写 `Copy-Item -Recurse skills\* 目标\`**：
+
+目标目录不存在时，PowerShell 会把通配符展开成「文件列表」逐个复制，
+结果 `skills\01-phone-hardening\SKILL.md` 变成 `skills\SKILL.md`（平铺）。
+DSH 会把根目录下散的 `.md` 也当成一份 skill 加载，于是出现两份同名 skill，
+哪份生效取决于去重顺序 —— 而 `resourceBase` 会变成 `skills/`，
+skill 里的相对路径引用全部失效。
 
 6 份的 name 分别是：
 

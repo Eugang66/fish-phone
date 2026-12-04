@@ -435,27 +435,29 @@ def catchup(name, stop_at=None, max_rounds=8, verbose=True):
 SUBCOMMANDS = ('listen', 'read', 'catchup')
 
 
-def _looks_like_typo(cmd):
-    """cmd 是不是拼错的子命令。
+def _usage_hint(cmd):
+    """给一句「你是不是想用 X」，但**不改变行为**。
 
-    用编辑距离判断，不用「不在白名单里」——
-    因为旧用法 listen.py 群聊A 里，群聊A 也是「不在白名单里」。
-    区别在于：拼错的子命令像 read/catchup，群聊名不像。
+    历史（重要）：
+        我最初用编辑距离判断「这个字符串像不像拼错的子命令」，
+        距离 ≤2 就拒绝。结果是真实的英文会话名被大量误判：
+            Team / Road / Read / reed / Lead / Feed / Bread / Near / Deal
+        全部被当成拼错的 'read'，直接 return 1。
+        旧用法 listen.py Team 本来能读到 Team，修完反而读不到了。
+
+        这是「用一个更大的问题换掉一个较小问题」的典型。
+
+    现在的做法：
+        不猜。一律当会话名处理（先信用户）。
+        如果会话不存在，listen() 会打印当前有哪些会话，
+        用户自己看到 'readd' 和列表里的 'read' 就对上了。
+        这里只额外补一句提示，不拦截。
     """
-    def dist(a, b):
-        if abs(len(a) - len(b)) > 3:
-            return 99
-        prev = list(range(len(b) + 1))
-        for i, ca in enumerate(a, 1):
-            cur = [i]
-            for j, cb in enumerate(b, 1):
-                cur.append(min(prev[j] + 1, cur[j - 1] + 1,
-                               prev[j - 1] + (ca != cb)))
-            prev = cur
-        return prev[-1]
-
+    low = cmd.lower()
     for sub in SUBCOMMANDS:
-        if dist(cmd, sub) <= 2 and cmd != sub:
+        # 只做「几乎完全相同」的判断，而且只用于提示
+        if low == sub or (len(cmd) <= 8 and low.startswith(sub[:3])
+                          and abs(len(cmd) - len(sub)) <= 1):
             return sub
     return None
 
@@ -465,36 +467,19 @@ def main():
 
     退出码语义（给 AI 看的，比输出文本更重要）：
         0   成功（读到了消息 / 补拉完成）
-        1   用法错误（没有参数、子命令拼错）—— 改命令
-        2   运行失败（进不去会话、读不到消息）—— 查环境
+        1   用法错误（没有参数、缺会话名）—— 改命令
+        2   运行失败（进不去会话、读不到消息）—— 查环境、查会话名
 
-    为什么要区分：
-        AI 判断成败第一看退出码。
-        拼错子命令时如果返回 2，它会去查 adb、查 root、查微信版本，
-        查一整天 —— 实际问题只是一个字母。
-
-    旧用法 listen.py 群聊A 仍然支持，但只在「不像拼错的子命令」时才走。
+    「子命令拼错」为什么不返回 1：
+        因为分不清「拼错的子命令」和「英文会话名」。
+        宁可当会话名试一次 —— 试失败了会说「会话不存在，当前有这些」，
+        用户自己就反应过来了。这比误拒真实会话名安全。
     """
     if len(sys.argv) < 2:
         print(__doc__)
         return 1
 
     cmd = sys.argv[1]
-
-    # 先查是不是拼错的子命令。这个必须在旧用法兜底之前。
-    if cmd not in SUBCOMMANDS:
-        hint = _looks_like_typo(cmd)
-        if hint:
-            print()
-            print(f'❌ 不认识的子命令 {cmd!r}')
-            print()
-            print(f'   你是不是想用 {hint!r}？')
-            print()
-            print('   可用子命令：')
-            print('     read <会话名>      读一次')
-            print('     catchup <会话名>   向上补读')
-            print('     listen <会话名>    同 read（旧名字）')
-            return 1
 
     if cmd in ('listen', 'read'):
         if len(sys.argv) < 3:
@@ -561,7 +546,17 @@ def main():
         return 2 if 'error' in r else 0
 
     # 旧用法兜底：listen.py 群聊A
-    # 能走到这里说明 cmd 不像任何子命令（否则上面已经 return 1）
+    #
+    # 这里不判断 cmd 是不是拼错的子命令 —— 因为判断不了。
+    # Team / Road / Read 全都是合法的会话名，也是合法的「拼写错误」。
+    # 一律当会话名处理（先信用户），失败了再说。
+    hint = _usage_hint(cmd)
+    if hint:
+        print(f'提示：{cmd!r} 不在子命令里，先当会话名处理。')
+        print(f'      如果你是想用 {hint!r}，写法是：')
+        print(f'          python scripts/listen.py {hint} <会话名>')
+        print()
+
     r = listen(cmd)
     return 2 if 'error' in r else 0
 
