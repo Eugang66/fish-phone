@@ -46,8 +46,8 @@
    对照组 UnEncryptNewBiz.db 是明文
 
 ④ 提取密钥派生要素                 ✅ 部分成功
-   uin (signed)   = -308936255
-   uin (unsigned) = 3986031041
+   uin (signed)   = <示例值，形如 -XXXXXXXXX>
+   uin (unsigned) = <示例值，形如 XXXXXXXXXX>
    IMEI           = 拿不到（Android 13 限制）
 
 ⑤ 发现关键线索                     ✅ 成功
@@ -72,7 +72,7 @@
 `auth_info_key_prefs.xml` 里有这个字段：
 
 ```xml
-<string name="_auth_key">0a2408201220812e14567cf4356f63be948b5e17ce792f422648b2bc4b227891ad...</string>
+<string name="_auth_key">&lt;64+ 字节密钥材料，此处已脱敏&gt;</string>
 ```
 
 **这说明现代微信已不再使用 `MD5(IMEI+uin)` 方案。**

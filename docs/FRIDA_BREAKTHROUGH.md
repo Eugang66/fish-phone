@@ -39,15 +39,15 @@ len=7   afb4742     ← 传统 7 位口令
 len=7   fa72614
 len=7   83b3eea
 len=7   445666f
-len=99  x'c7c0fd1aedcd5e3c7f3e62e8105d3533e64a6b674069f3674bcf1c76ca0b46134cb56988aa48d871d3ffefe539b5c91b'
+len=99  x'<64 hex key><32 hex salt>'   ← 已脱敏，原值不保留
 ```
 
 **99 字节的关键结构**：
 
 ```python
 x' <64 hex = 32字节 AES key> <32 hex = 16字节 salt> '
-   └─ key:  c7c0fd1a...ca0b4613
-   └─ salt: 4cb56988aa48d871d3ffefe539b5c91b
+   └─ key:  <示例>xxxx...xxxx
+   └─ salt: <示例>0000...0000
 ```
 
 ### 4. 验证密钥正确 ✅
@@ -55,8 +55,8 @@ x' <64 hex = 32字节 AES key> <32 hex = 16字节 salt> '
 遍历 41 个数据库，**`enFavorite.db` 的 salt 完全匹配**：
 
 ```
-raw key salt:        4cb56988aa48d871d3ffefe539b5c91b
-enFavorite.db 前16字节: 4cb56988aa48d871d3ffefe539b5c91b
+raw key salt:        <示例>0000000000000000
+enFavorite.db 前16字节: <示例>0000000000000000
                      ✅ 完全一致
 ```
 
@@ -67,12 +67,12 @@ enFavorite.db 前16字节: 4cb56988aa48d871d3ffefe539b5c91b
 **这是最关键的一步。** hook `aes_v8_cbc_encrypt`，在解密后读输出缓冲区：
 
 ```
-解密 len=992  head=04000202104020202d98805e000005cc
-解密 len=1008 head=05000000440275000000016503eb03e6
-解密 len=1008 head=0d030a000800260003770312027102d7
+解密 len=992  head=<示例>0000000000000000...
+解密 len=1008 head=<示例>0000000000000000...
+解密 len=1008 head=<示例>0000000000000000...
 解密 len=1008 head=00000000 64656661 756c7420 2727202c
                               ↑ "d e f a u l t ' ' ,"
-解密 len=1008 head=0d02380005004e00020300f4025d00bd
+解密 len=1008 head=<示例>0000000000000000...
 ```
 
 **第五行 `default '',` 是 SQLite DDL 语句的明文！**

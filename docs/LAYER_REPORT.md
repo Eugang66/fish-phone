@@ -73,11 +73,11 @@ CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, ...)
 **结果：5 个库全部加密**
 
 ```
-biz_message_0.db     25.0 MB   salt=14c753365331ba1c
-message_0.db         25.0 MB   salt=628d32dd1f3266b3
-message_fts.db       50.0 MB   salt=c5f2313c3d8e17d2
-message_resource.db  25.0 MB   salt=74bfa1a9750de24f
-weclaw.db            4.0 KB    salt=3837d8bd2e441a06
+biz_message_0.db     25.0 MB   salt=<16 字节随机值>
+message_0.db         25.0 MB   salt=<16 字节随机值>
+message_fts.db       50.0 MB   salt=<16 字节随机值>
+message_resource.db  25.0 MB   salt=<16 字节随机值>
+weclaw.db            4.0 KB    salt=<16 字节随机值>
 ```
 
 **关键发现：每个库的 salt 都不同。**
@@ -189,7 +189,7 @@ enabled_notification_listeners:
 POST_NOTIFICATION: allow
 importance=4        （IMPORTANCE_HIGH，会横幅提示）
 flags=0x11
-groupKey=0|com.tencent.mm|712738373|null|10216
+groupKey=0|com.tencent.mm|<通知ID>|null|<UID>
 ```
 
 **通知正常工作，且有 groupKey**（这意味着可能被合并）。
@@ -201,9 +201,9 @@ groupKey=0|com.tencent.mm|712738373|null|10216
 ```
 NotificationRecord(0x073eac0b:
   pkg=com.tencent.mm
-  id=712738373
+  id=<通知ID>
   importance=4
-  groupKey=0|com.tencent.mm|712738373|null|10216
+  groupKey=0|com.tencent.mm|<通知ID>|null|<UID>
   number=1                          ← 消息计数
   contentIntent=PendingIntent{...}  ← 点击跳转
 ```
