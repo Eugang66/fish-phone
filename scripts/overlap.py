@@ -196,20 +196,29 @@ def merge_scrolled_back(prev, chronological):
         [P0 P1 P2 C0 C1 P3 P4 P5]
         └─ prev 独有的前段 ─┘└──── chronological ────┘
 
-    找不到重叠时（k=0）怎么办：
-        不能丢掉 prev —— 实测踩过：状态从 60 条被覆盖成 3 条，57 条历史全没了。
-        但也不能直接相加 —— 那会制造重复。
+    尾部对不上时（k=0）怎么办 —— 这里踩过两次坑：
 
-        正确做法：把 prev 当作「更早的历史」接在 chronological 前面。
-        因为 catchup 补到的是「当前屏幕 + 往上滚的几屏」，
-        而 prev 是从更早累积来的，时间上在它之前（或至少不重叠）。
+        第一次修：直接返回 chronological
+            → 状态从 60 条被覆盖成 3 条，57 条历史全没了
 
-        然后按指纹去重：如果两边真有共同部分，指纹会撞上，只留一份。
+        第二次修：prev + chronological 再按指纹去重
+            → 状态从 7 条膨胀到 18 条，原有内容被镜像复制了一遍
 
-    为什么用指纹而不是文本：
-        刷屏和表情包会重复（连着两个「[白眼]」是两条消息）。
-        指纹是「文本 + 该文本在序列里第几次出现」，
-        同一条消息在两边算出的指纹相同，真实的两条重复消息指纹不同。
+    第二次为什么失败：
+        fingerprint 算的是「文本 + 该文本在**本序列**里第几次出现」。
+        两段拼起来之后序号重新计过，同一个 A 在 prev 里是 A#0，
+        在 chron 里也算 A#0，但拼接后变成 A#0 和 A#7 —— 撞不上，
+        于是全部保留，形成镜像。
+
+    现在（第三次，最保守）：
+        尾部接不上时，不碰 prev。只把 chronological 里「prev 没有的」
+        插到前面。用**多重集**判断，不是 set —— 因为同一条消息可以出现多次。
+
+        prev = [A B C D E F G]（7 条）
+        chron = [H I J K G F E D C B A]（屏幕上滚出来的，含倒序残留）
+        → extra = [H I J K]，结果 = H I J K + A B C D E F G = 11 条 ✅
+
+        宁可少补，不可多存。补少了下次还能再补，存脏了会一直传下去。
     """
     if not prev:
         return list(chronological)
@@ -223,13 +232,39 @@ def merge_scrolled_back(prev, chronological):
             k = kk
             break
 
-    if k == 0:
-        # 接不上：prev 是更早的历史，接在前面，按指纹去重
-        return _dedupe_by_fingerprint(list(prev) + list(chronological))
+    if k > 0:
+        # prev 里在重叠区之前的那部分，接在 chronological 前面
+        head = list(prev[:len(prev) - k])
+        return head + list(chronological)
 
-    # prev 里在重叠区之前的那部分，接在 chronological 前面
-    head = list(prev[:len(prev) - k])
-    return head + list(chronological)
+    # 尾部接不上：只用差集，绝不动 prev
+    return _prepend_new(prev, chronological)
+
+
+def _prepend_new(prev, chronological):
+    """把 chronological 里 prev 没有的内容插到 prev 前面。
+
+    用多重集计数，因为同一条消息可以出现多次：
+        prev 里有 2 个「嗯」，chron 里有 3 个 → 只有多的那 1 个算新。
+
+    为什么不用指纹：
+        指纹依赖「在本序列里的序号」，而两个独立序列各自从 #0 开始算，
+        拼起来序号就错位了。
+        多重集计数不依赖序号，跨序列也成立。
+    """
+    from collections import Counter
+
+    budget = Counter(m['text'] for m in prev)
+    extra = []
+    for m in chronological:
+        t = m['text']
+        if budget[t] > 0:
+            budget[t] -= 1          # 这条 prev 里已经有了，跳过
+            continue
+        extra.append(m)             # prev 里没有，是补到的新内容
+
+    # 新内容在时间上更早，插到前面
+    return extra + list(prev)
 
 
 def merge(prev, cur, overlap, direction, offset=0):

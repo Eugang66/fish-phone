@@ -33,6 +33,18 @@ CAPACITY_BAD = ['4-14', '4–14', '4～14']
 # 路径引用的前缀
 PATH_PREFIXES = ('scripts/', 'skills/', 'docs/', 'tests/')
 
+# 运行时生成的路径（文档里可以引用，但仓库里不该存在）
+RUNTIME_PATHS = {
+    'scripts/.listen_state.json',
+    'scripts/.listen_state.json.bak',
+    'scripts/wechat_read/android_messages.json',
+    'scripts/wechat_read/ui_timeline.json',
+    'scripts/wechat_read/android_fused.json',
+    'scripts/wechat_read/android_clean.json',
+    'scripts/wechat_read/聊天记录.txt',
+    'scripts/notify/_sf.db',
+}
+
 # 检查时跳过这些（历史文档允许过期）
 SKIP_FILES = {
     'docs/STATUS.md',                     # 已加过期标记，内容就是历史快照
@@ -61,6 +73,11 @@ def check_paths(fails):
         for m in re.finditer(r'(?:' + '|'.join(PATH_PREFIXES) + r')[\w./-]+', t):
             ref = m.group().rstrip('.,)）:：`')
             total += 1
+
+            # 运行时生成的文件不在仓库里，但文档引用它们是对的
+            if ref in RUNTIME_PATHS:
+                continue
+
             if not (ROOT / ref).exists():
                 bad += 1
                 line = t[:m.start()].count('\n') + 1

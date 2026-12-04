@@ -25,7 +25,8 @@ import re
 import sys
 import time
 
-sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
+sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent.parent))
+import _bootstrap  # noqa: F401  加了 scripts/ 和仓库根到 sys.path
 sys.stdout.reconfigure(encoding='utf-8')
 
 from send_v12 import (chat_info, classify, clean, dump, nodes, su,

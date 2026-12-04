@@ -108,15 +108,56 @@ def check_frida():
     """可选依赖：只影响「读完整历史」那条路。
 
     不装不影响发消息和读消息，所以是 warn 不是 block。
+
+    除了「装没装」，还查两件最容易出错的事（实测踩过）：
+        1. 本机 frida 和手机 frida-server 版本是否一致
+           → 不一致会报 ProtocolError，但报错信息不会告诉你是版本问题
+        2. frida-server 有没有在跑
+           → 没跑的话 spawn 会失败，报错也不直观
+
+    这两项都是纯 adb，不需要人碰手机。
     """
     c = Check('frida（可选）')
+
     try:
-        import frida  # noqa: F401
-        ver = getattr(frida, '__version__', '?')
-        return c.ok(f'{ver}（可用 scripts/wechat_read/）')
+        import frida
     except ImportError:
         return c.warn('未安装（只影响读完整历史）',
                       'python -m pip install frida pycryptodome')
+
+    local_ver = getattr(frida, '__version__', '?')
+
+    # 设备和序列号都没就绪，没法查手机端，只能报本机版本
+    if not _device_ready()[0]:
+        return c.warn(f'本机 {local_ver}，设备未就绪查不了手机端')
+
+    serial = os.environ['FISH_PHONE_SERIAL']
+
+    # 手机端 frida-server 版本
+    out, rc = _adb(['-s', serial, 'shell',
+                    'su -c "/data/local/tmp/frida-server --version"'])
+    remote = out.strip().splitlines()[-1] if out.strip() else ''
+
+    if not remote or 'No such file' in out or 'not found' in out:
+        return c.warn(
+            f'本机 {local_ver}，手机端没有 frida-server',
+            'push frida-server 到 /data/local/tmp/ 并 chmod 755，'
+            '版本要和本机一致')
+
+    if remote != local_ver:
+        return c.warn(
+            f'版本不一致：本机 {local_ver} / 手机 {remote}',
+            f'降到和手机一致：python -m pip install frida=={remote}'
+            f'（否则 spawn 会报 ProtocolError）')
+
+    # 版本一致了，再看有没有在跑
+    ps, _ = _adb(['-s', serial, 'shell', 'ps -A'])
+    if 'frida-server' not in ps:
+        return c.warn(
+            f'{local_ver} 两端一致，但 frida-server 没在跑',
+            f'adb shell su -c "/data/local/tmp/frida-server &"')
+
+    return c.ok(f'{local_ver}，两端一致，server 在跑')
 
 
 def check_adb():

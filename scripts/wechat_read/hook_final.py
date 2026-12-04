@@ -22,7 +22,8 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
+sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent.parent))
+import _bootstrap  # noqa: F401  加了 scripts/ 和仓库根到 sys.path
 sys.stdout.reconfigure(encoding='utf-8')
 
 import frida
@@ -86,6 +87,34 @@ _require_serial()
 # 或用参数传入。这里是默认值，别人拿到代码要先改这个。
 PKG = 'com.tencent.mm'
 TARGET = '目标会话'
+
+
+def msg_type(content):
+    """判定消息类型。
+
+    为什么在 hook 层生成（D-4）：
+        fuse.py 要读 m['type']，但 hook 原来只存 sender + content，
+        实测报 KeyError: 'type'。
+
+        放在 hook 层是因为只有这里拿得到原始 content。
+        clean_final.py 原来自己有一份 xml_type()，现在复用这个，
+        避免两处判定逻辑哪天改了一边就不一致。
+
+    返回：text / image / emoji / appmsg / system / voip / xml
+    """
+    if not content or not content.startswith('<'):
+        return 'text'
+    if '<img' in content:
+        return 'image'
+    if '<emoji' in content:
+        return 'emoji'
+    if '<appmsg' in content:
+        return 'appmsg'
+    if '<sysmsg' in content:
+        return 'system'
+    if '<voip' in content:
+        return 'voip'
+    return 'xml'
 
 # 完全复制 hook_exact.py 的 JS（已验证有效）
 JS = r'''
@@ -309,7 +338,11 @@ def main():
         if key in seen:
             continue
         seen.add(key)
-        msgs.append({'sender': sender, 'content': content})
+        msgs.append({
+            'sender': sender,
+            'content': content,
+            'type': msg_type(content),      # D-4：fuse 要读这个字段
+        })
 
     print('消息: %d 条' % len(msgs))
     print()
@@ -326,7 +359,9 @@ def main():
         'raw_count': len(vals),
         'sqls': sqls[:10],
     }
-    out_path = str(Path(__file__).parent) + r'\chat_final.json'
+    out_path = str(Path(__file__).parent) + r'\android_messages.json'
+# D-3：原来是 chat_final.json，但 fuse.py 读的是 android_messages.json，
+# 两个名字对不上导致管线跑不通。改成 fuse 期望的名字。
     with open(out_path, 'w', encoding='utf-8') as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
     print()

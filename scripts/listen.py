@@ -391,6 +391,23 @@ def catchup(name, stop_at=None, max_rounds=8, verbose=True):
     if harvested:
         chronological = list(reversed(harvested))
         merged = OV.merge_scrolled_back(prev, chronological)
+
+        # 写入前自检：新状态不能超过「旧状态 + 本次补到的」。
+        # 这是「有点脏就报警，别静默写」——前两次修复都是因为没这个自检，
+        # 一个膨胀到 18 条、一个缩到 3 条，都要靠人发现。
+        limit = len(prev) + len(harvested)
+        if len(merged) > limit:
+            if verbose:
+                print()
+                print(f'⚠ 状态异常：合并后 {len(merged)} 条，'
+                      f'上限是 {limit} 条')
+                print(f'  旧状态 {len(prev)} + 本次补到 {len(harvested)}')
+                print('  已改用保守合并（只追加差集），并保留原状态')
+            merged = list(prev) + [
+                m for m in chronological
+                if m['text'] not in {x['text'] for x in prev}
+            ]
+
         put_state(name, merged, base_o_u)
 
     miss = [t for t in (stop_at or []) if t not in seen_texts]
@@ -490,8 +507,27 @@ def main():
             print('   会话名要和微信列表里完全一致。')
             return 1
         r = listen(sys.argv[2])
+        if 'error' in r:
+            return 2
+
+        # ---- 机器可读的结论 + 下一步（F-2）----
+        #
+        # 为什么代码里要说，而不是只写文档：
+        #   用户只会说「帮我装这个」，AI 不会去读 docs 才知道该干什么。
+        #   该做的判断必须出现在它的输出里。
+        if r.get('gap_level') == 'real':
+            print()
+            print('RESULT=OK gap=real')
+            print(f'NEXT=catchup {sys.argv[2]}')
+            print('# 真断层：上次读到的最后一条已不在可视区，中间可能漏了。')
+            print('# 不补也行 —— 补不补取决于那几条重不重要。')
+        else:
+            print()
+            print(f'RESULT=OK gap={r.get("gap_level", "none")}')
+            print('NEXT=none')
+
         # 读到了消息，但可能报 gap —— 那不是失败，是信息
-        return 2 if 'error' in r else 0
+        return 0
 
     if cmd == 'catchup':
         if len(sys.argv) < 3:

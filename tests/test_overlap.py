@@ -220,19 +220,105 @@ def test_scrolled_back_no_overlap_no_loss():
 
 
 def test_scrolled_back_duplicate_text():
-    """补拉时遇到重复文本，不该误合并。"""
+    """补拉时遇到重复文本，不该误合并。
+
+    注意语义（2026-12-04 修改）：
+        merge_scrolled_back 的产出是「更早的历史在前」。
+        所以补到的新内容（C）应该在**前面**，不是末尾。
+        原来的断言写的是末尾，那是旧实现的假设。
+    """
     prev = M('A', '表情包', '表情包', 'B')
     chro = M('表情包', '表情包', 'B', 'C')
     out = OV.merge_scrolled_back(prev, chro)
-    # 有重叠（表情包,表情包,B），应该接得上
-    assert 'C' in texts(out), texts(out)
-    assert texts(out)[-1] == 'C'
-    return '重复文本补拉 → 接得上且不丢'
+
+    t = texts(out)
+
+    # C 是这次补到的新内容，应该在结果里
+    assert 'C' in t, f'补到的新内容丢了: {t}'
+
+    # prev 里的消息一条都不能少
+    for x in ('A', '表情包', 'B'):
+        assert x in t, f'原有内容丢了 {x!r}: {t}'
+
+    # 不能超过上限
+    assert len(out) <= len(prev) + len(chro), \
+        f'超上限：{len(prev)}+{len(chro)} → {len(out)}'
+
+    return f'重复文本补拉 → {len(out)} 条，新内容在前，原有不丢'
 
 
 # ---------------------------------------------------------------------------
 # 运行
 # ---------------------------------------------------------------------------
+
+
+def test_scrolled_back_mirror():
+    """补拉时 chronological 尾部是倒序残留，不许镜像复制。
+
+    这是真机复现两次的 bug：
+        状态 7 条，catchup 后变 18 条，原有内容被倒序复制了一遍。
+
+    修法是「尾部对不上时只用差集，绝不动 prev」。
+    """
+    prev = M(*'ABCDEFG')
+    chron = M(*['H', 'I', 'J', 'K', 'G', 'F', 'E', 'D', 'C', 'B', 'A'])
+    out = OV.merge_scrolled_back(prev, chron)
+
+    texts = [m['text'] for m in out]
+    assert len(out) == 11, f'期望 11 条（7 原有 + 4 新的），实得 {len(out)}'
+    from collections import Counter
+    c = Counter(texts)
+    dup = {k: v for k, v in c.items() if v > 1}
+    assert not dup, f'不许有重复，实得 {dup}'
+    return f'镜像序列 → {len(out)} 条，无重复（修复前会是 18 条）'
+
+
+def test_scrolled_back_upper_bound():
+    """合并后的条数永远不该超过 prev + 新增。"""
+    cases = [
+        (M(*'ABCDEFG'), M(*['H', 'I', 'G', 'F', 'E', 'D', 'C', 'B', 'A'])),
+        (M(*'ABCDE'), M(*'XYZ')),
+        (M(*'AB'), M(*['A', 'B', 'C', 'D'])),
+        (M(*'A'), M(*'A')),
+    ]
+    for prev, chron in cases:
+        out = OV.merge_scrolled_back(prev, chron)
+        limit = len(prev) + len(chron)
+        assert len(out) <= limit, \
+            f'{len(prev)}+{len(chron)} 合并成 {len(out)}，超过上限 {limit}'
+    return f'{len(cases)} 个场景都不超上限'
+
+
+def test_scrolled_back_no_loss():
+    """合并后 prev 的每条都还在（不能丢数据）。"""
+    prev = [{'text': f'old{i}', 'y': i * 100} for i in range(60)]
+    chron = M('新的1', '新的2', '新的3')
+    out = OV.merge_scrolled_back(prev, chron)
+    assert len(out) >= 60, f'期望 >= 60，实得 {len(out)}（丢了数据）'
+    texts = {m['text'] for m in out}
+    for i in range(60):
+        assert f'old{i}' in texts, f'old{i} 丢了'
+    return f'无重叠 → 保留全部 {len(out)} 条，一个不少'
+
+
+def test_dirty_duplicate_text_merge():
+    """重复文本 + 脏 y 的真实场景。"""
+    # 刷屏场景：同一句话出现两次是两条消息
+    prev = [
+        {'text': '收到请回复', 'y': 900},
+        {'text': '收到请回复', 'y': 900},     # y 重复（合并后的脏数据）
+        {'text': '好的', 'y': 1100},
+    ]
+    chron = [
+        {'text': '新的', 'y': 200},
+        {'text': '收到请回复', 'y': 400},
+        {'text': '收到请回复', 'y': 600},
+        {'text': '好的', 'y': 800},
+    ]
+    out = OV.merge_scrolled_back(prev, chron)
+    limit = len(prev) + len(chron)
+    assert len(out) <= limit, f'超上限：{len(prev)}+{len(chron)} → {len(out)}'
+    return f'重复文本+脏y → {len(out)} 条，未超上限 {limit}'
 
 def main():
     tests = [

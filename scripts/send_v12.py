@@ -756,9 +756,25 @@ if __name__ == '__main__':
 
     if ok:
         print(f'RESULT=OK missing={len(r.get("missing") or [])}')
-        if r.get('missing'):
+        missing = r.get('missing') or []
+        if missing:
             # missing 不是失败，是「发送期间被顶出去的消息」
-            print('MISSING=' + ' | '.join(r['missing']))
+            print('MISSING=' + ' | '.join(missing))
+
+            # ---- 主动给出下一步（F-2）----
+            #
+            # 为什么要在代码里说，而不是只写在文档里：
+            #   用户只会说「帮我安装这个项目」，AI 就自己开工了。
+            #   它不会去读 docs/ 才知道「missing 非空该补」。
+            #   所以该做的事必须在这一行输出里直接告诉它。
+            #
+            # 注意：仍然不自动补 —— 补不补取决于那几条重不重要，
+            # 只有调用方知道。这里只说「可以补」，不说「我已经补了」。
+            print(f'NEXT=catchup {target} --stop-at "{missing[0]}"')
+            print('# 上面这行可以补回被顶出去的消息。'
+                  '不补也不影响继续用，只是那几条你没看到。')
+        else:
+            print('NEXT=none')
     else:
         err = r.get('error') or ''
 
