@@ -193,6 +193,22 @@ def do_import(chat, src=None, dry=False):
                 return 2
     print(f'  解析出: {len(items)} 条')
 
+    # ★ 顺序是「按文件顺序」假设的，没有时间戳可校验 ★
+    #
+    # hook 的产物只有 {sender, content, type}，**不带时间戳**，
+    # 所以这里无法验证「文件里的顺序是不是真的旧→新」。
+    # 而状态数组的末端必须是「最新」的那条（gap 判定只看尾部），
+    # 一旦顺序反了，基线尾部就是错的，之后每次 listen 都会报 gap=real
+    # —— 而且条数检查发现不了。
+    #
+    # 不假装能校验，但必须说出来。（第四轮测试的建议）
+    print()
+    print('  ⚠ 产物没有时间戳，顺序只能按文件排列假设（旧→新）')
+    print('    如果 hook 输出的是倒序，基线尾部会变成最旧的那条，')
+    print('    之后每次 listen 都会报 gap=real。')
+    print('    验证办法：看状态尾部是不是你最近说过的话：')
+    print('      python scripts/history.py --status')
+
     incoming = _to_messages(items)
 
     prev = L.get_prev(chat)

@@ -24,6 +24,19 @@ SRC = str(Path(__file__).parent) + r'\android_fused.json'
 
 
 def main():
+    # 输入不存在时给出该做什么，而不是抛 FileNotFoundError 堆栈。
+    # 原始堆栈指向一个 .json 路径，新手根本看不出「要先去跑 hook」
+    # ——这属于「报错必须指向该做的事」。（第四轮测试发现）
+    if not Path(SRC).exists():
+        print('❌ 没有找到 %s' % Path(SRC).name)
+        print()
+        print('   这个文件是 hook 的产物，要先跑一次 hook 才会生成：')
+        print('     python scripts/wechat_read/hook_final.py <会话名>')
+        print()
+        print('   ★ hook 会重启微信，约 90 秒。')
+        print('   ★ 也可以跳过清洗这一步 —— history.py 两个产物都能直接读。')
+        return 1
+
     with open(SRC, encoding='utf-8') as f:
         d = json.load(f)
 
@@ -162,4 +175,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main() or 0)

@@ -41,6 +41,14 @@ if "%FISH_PHONE_PYTHON%"=="" call :try_python "%USERPROFILE%\.dsh\dsh-runtimes\d
 REM ---- UTF-8 output ----
 set "PYTHONIOENCODING=utf-8"
 
+REM ---- put adb on PATH (round-4 testing) ----
+REM Setting FISH_PHONE_ADB is not enough: scripts call it through the variable,
+REM but a bare `adb ...` (in docs, in cmd /c "... && adb ...", in by-hand
+REM commands) only works if platform-tools is on PATH. Testers hit
+REM     'adb' is not recognized as an internal or external command
+REM after sourcing this file, which looks like a broken environment.
+if not "%FISH_PHONE_ADB%"=="adb" for %%I in ("%FISH_PHONE_ADB%") do set "PATH=%%~dpI;%PATH%"
+
 REM ---- adb server ----
 REM frida-core does NOT start the adb server itself. It only enumerates an
 REM already-running server. If the server is down, frida raises

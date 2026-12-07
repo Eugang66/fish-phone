@@ -99,8 +99,10 @@ python scripts/check_env.py
 
 - `0` = 全部就绪
 - `1` = 有阻塞项（下面会列出来）
+- `2` = **可用，但有警告**（比如通知服务没起 —— 不影响发消息和读消息）
 
 `check_env.py` 不需要设备就能跑，只检查 Python / adb / 序列号配置。
+**它自己会把 adb server 拉起来**，所以「frida 报设备未就绪」不是设备问题。
 
 ### 第 3 步：建立基线（★ 第一次必须做，每个会话做一次）
 
@@ -234,7 +236,7 @@ python scripts/send_v12.py <会话名> "内容" --dry
 
 | 脚本 | 0 | 1 | 2 |
 |---|---|---|---|
-| `check_env.py` | 全部就绪 | 有阻塞项 | — |
+| `check_env.py` | 全部就绪 | 有阻塞项 | **可用，但有警告** |
 | `listen.py` | 成功 | 无参数 / 缺会话名 | 进不去会话 / 读不到 |
 | `send_v12.py` | 成功 | **确定失败**（可以重发） | **不确定**（`not_verified`，先去看） |
 
@@ -929,6 +931,7 @@ python scripts/check_env.py
 | 症状 | 查这个 |
 |---|---|
 | `'python' is not recognized` | 用 `scripts\fish_env.cmd`，它会找 Python 并加进 PATH |
+| `'adb' is not recognized` | 同上 —— `fish_env.cmd` 现在也把 platform-tools 加进 PATH 了（原来只设 `FISH_PHONE_ADB`，`adb ...` 裸命令仍然找不到） |
 | `无法加载文件 ... 禁止运行脚本` | PowerShell 执行策略。用 `.cmd`，不要用 `.ps1` |
 | `device ... not online` | `adb devices` 看序列号，和 `FISH_PHONE_SERIAL` 对不对 |
 | 中文乱码 | `PYTHONIOENCODING=utf-8`，`fish_env.cmd` 会设 |
@@ -963,6 +966,7 @@ python scripts/check_env.py
 | `watch.py` 的端到端 | 手机→PC→落盘→叫醒已实测（2026-12-07）；但「微信真来消息时 SmsForwarder 会不会推」不在本仓库能测的范围 | 第一次用先 `watch.py --once` 手动确认 |
 | hook 抓到的历史不完整 | `MSG_RE` 只认 `wxid_xxx:` 一种形状，实测 6541 个值只留下 30 条 | 基线只保证「有起点」，不保证完整（见假设 23） |
 | 基线里认不出「我发的消息」 | hook 给的是 wxid，没有自己的标识 | `mine` 判断只能靠 `listen` 的屏幕位置（见假设 24） |
+| 验证基线顺序对不对 | hook 产物**没有时间戳**，只能假设文件顺序是旧→新 | 导入后用 `history.py --status` 看尾部是不是最近的话 |
 
 **这些边界写在这里，不是要你去补。** 是要你在遇到时认出它 ——
 认出它是「已知的」，而不是「坏了」。

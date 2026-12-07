@@ -230,6 +230,20 @@ def _adb(args, timeout=15):
     if not adb:
         return 'adb 不可用', -1
 
+    # ★ 先确保 adb server 在跑（第四轮测试的发现）★
+    #
+    # 每次工具调用都是新进程，adb server 可能没起。而没起的时候
+    # `adb devices` 会自己拉起 daemon —— 但 frida 不会，它只枚举
+    # 已经在跑的 server，然后报 "device not found"。
+    #
+    # 所以自检必须自己把 server 拉起来，否则 frida 那一项会把
+    # 「server 没起」报成「设备未就绪」，指向完全错误的方向。
+    try:
+        subprocess.run([adb, 'start-server'], capture_output=True,
+                       timeout=20)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass
+
     try:
         r = subprocess.run([adb] + args, capture_output=True,
                            timeout=timeout, encoding='utf-8',
@@ -457,13 +471,13 @@ def main():
         for c in warns:
             print(f'  · {c.name}：{c.detail}')
         print()
-        print('下一步：python scripts/listen.py listen <会话名>')
+        print('下一步：python scripts/listen.py read <会话名>')
         return 2
 
     print(f'{GREEN}全部就绪。{RESET}')
     print()
     print('下一步：')
-    print('  python scripts/listen.py listen <会话名>     # 读一次')
+    print('  python scripts/listen.py read <会话名>       # 读一次')
     print('  python scripts/send_v12.py <会话名> "内容"   # 发一条')
     print('  python scripts/listen.py catchup <会话名>    # 向上补')
     return 0
