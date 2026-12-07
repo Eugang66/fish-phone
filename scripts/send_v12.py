@@ -175,6 +175,10 @@ def nodes(xml):
         if b:
             out.append({
                 'text': a.get('text', ''),
+                # hint 是控件的「占位提示文案」。空输入框时微信会把 hint
+                # 写进 text（实测：text 和 hint 都是 '可按住 转文字'）。
+                # 必须单独拿出来，否则「空输入框」会被读成一个有内容的框。
+                'hint': a.get('hint', ''),
                 # content-desc 是头像节点的关键信息（形如「联系人B头像」），
                 # 用来判断「这条消息是谁发的」。以前没解析，所以听不出说话人。
                 'desc': a.get('content-desc', ''),
@@ -344,8 +348,40 @@ def clean(s):
 
 
 def box_text(xml):
+    """输入框里**真的内容**。空框返回 ''，不是占位提示。
+
+    ★ 这是一个导致「假失败」的坑，务必读这段 ★
+
+    微信的输入框（`bkk`）在空状态下会把 hint 渲染进 text：
+
+        实测 2026-12-07：
+            text = '可按住 转文字'
+            hint = '可按住 转文字'      ← 同一个字符串
+
+    原来的 `box_text()` 直接返回 text，于是「空框」被读成「有内容」。
+    后果是 `ok = bool(in_msg) and not box_now` 里的 `not box_now` 恒为 False，
+    **每一条真正发成功的消息都会报 `not_verified`**，而调用方看到它
+    就会以为没发出去、重发一条 —— 第三轮「同一句发两遍」就是这么来的。
+
+    为什么不用「硬编码占位符列表」：
+        写死 ['可按住 转文字', '按住 说话'] 之类的字面量，
+        微信改一个字（加空格、换标点）就失效，而且失效时**静默**。
+        我们真正要判断的是「text 是不是只是个提示」，而 hint 属性
+        本身就是这个语义 —— 拿它比，换文案也不会坏。
+
+    实测：`text == hint` 时框必空；用户真输了文字，text 会变成输入内容，
+    hint 仍是原提示（此时两者不等，正常返回 text）。
+    """
     i = chat_info(xml)
-    return clean(i['edit']['text']) if i['edit'] else ''
+    if not i['edit']:
+        return ''
+    e = i['edit']
+    t = clean(e['text'])
+    hint = clean(e.get('hint') or '')
+    # text 等于 hint → 这是提示文案，不是用户输入的内容
+    if hint and t == hint:
+        return ''
+    return t
 
 
 def check_input(msg):

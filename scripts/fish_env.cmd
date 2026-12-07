@@ -41,6 +41,15 @@ if "%FISH_PHONE_PYTHON%"=="" call :try_python "%USERPROFILE%\.dsh\dsh-runtimes\d
 REM ---- UTF-8 output ----
 set "PYTHONIOENCODING=utf-8"
 
+REM ---- adb server ----
+REM frida-core does NOT start the adb server itself. It only enumerates an
+REM already-running server. If the server is down, frida raises
+REM     InvalidArgumentError: device not found
+REM which points nowhere near the real cause. (Found in round-4 testing.)
+REM Starting it here costs nothing and makes hook_final.py work in a clean env.
+REM Silently ignored if adb is missing -- check_env.py will report that.
+"%FISH_PHONE_ADB%" start-server >nul 2>&1
+
 echo   FISH_PHONE_SERIAL = %FISH_PHONE_SERIAL%
 echo   FISH_PHONE_ADB    = %FISH_PHONE_ADB%
 if not "%FISH_PHONE_PYTHON%"=="" echo   PYTHON            = %FISH_PHONE_PYTHON%

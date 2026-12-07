@@ -126,9 +126,24 @@ python scripts/history.py --import --chat <会话名>
 前置条件是先跑过一次 hook（**会重启微信，约 90 秒**）：
 
 ```powershell
-python scripts/wechat_read/hook_final.py      # 规定会话名在文件顶部，或改 TARGET
-python scripts/wechat_read/clean_final.py     # 可选，清洗成纯文本
+python scripts/wechat_read/hook_final.py <会话名>     # 会话名现在可以直接传
+python scripts/wechat_read/clean_final.py              # 可选，清洗成纯文本
 ```
+
+`hook_final.py` 认三种写法，效果一样：
+
+```
+python scripts/wechat_read/hook_final.py 群聊A
+python scripts/wechat_read/hook_final.py --chat 群聊A
+（改文件里的 TARGET = '群聊A' 也仍然有效）
+```
+
+**不传会话名会直接停下来问**，不会对着占位符空跑。
+
+> ★ 为什么这次加了命令行参数（第四轮测试发现）★
+> 原来只能改文件里的 `TARGET`，而本节表格写的是
+> `python scripts/wechat_read/hook_final.py` —— 照表格敲就会空跑。
+> **表格才是大多数人照着抄的地方**，所以两种方式都得能走。
 
 `history.py` 两个产物都能直接读，跳过清洗也行。
 
@@ -183,7 +198,8 @@ python tests/check_manifest.py   # 工具清单是否被改动
 | 向上补读 | `python scripts/listen.py catchup <会话名> [--stop-at 文本] [--max-rounds N]` | 设备 |
 | 收通知 | `python scripts/notify/wechat_notify_server.py` | 无需设备（另开进程） |
 | 等新消息（叫醒我） | `python scripts/watch.py --once` | 通知服务在跑 |
-| 读完整历史 | `python scripts/wechat_read/hook_final.py` | 设备 + frida，**会重启微信** |
+| 确认「真的没人找我」 | `python scripts/watch.py --once --peek` | 设备（多一次列表 dump） |
+| 读完整历史 | `python scripts/wechat_read/hook_final.py <会话名>` | 设备 + frida，**会重启微信** |
 
 ### 批量发
 
@@ -246,6 +262,21 @@ REASON_TEXT=会话不存在
 
 **解析 `RESULT=` 比解析退出码准，也比 match 中文提示稳。**
 中文提示改一个字就失效，`reason` 的取值是契约，不会随便改。
+
+> ★ `not_verified` 收到之后，先别重发 ★
+> 它有两种可能：**真没发出去**，和**发出去了但没确认**。
+> 区分办法是**回会话看最后一条是不是你的**：
+>
+> ```
+> 最后一条是你的  → 发出去了，别重发（重发就是「同一句发两遍」）
+> 最后一条不是你的 → 真没发出去，可以重发
+> ```
+>
+> **判据本身曾经被污染过**（2026-12-07 修）：
+> 空输入框的 `text` 是 hint 文本（`'可按住 转文字'`），
+> 导致 `not box_now` 恒为 False —— **每条真发成功的消息都报 `not_verified`**。
+> 现在用 `text == hint` 判断「框是不是真的空了」，两个方向都实测过。
+> 详见 `inner/03-读.md` 和假设 25。
 
 ---
 
@@ -564,8 +595,46 @@ RESULT=WAKE n=1
 **注意 `RESULT=NOLINK`**：它不是说「没人找你」，是说**通知链路根本没通**。
 分不清这两件事，你会以为世界很安静。
 
+### 通知通道有盲区 → `--peek` 是第二只眼睛
+
+```
+通知通道的天生盲区：
+  你正开着某个会话时，那个会话的通知会被系统撤回。
+  于是通知沉默、watch 报安静 —— 而手机上有 6 条未读。
+```
+
+`o_u`（会话列表上的未读角标）恰好补这个盲区：只要没进去读过，数字就在。
+但读它必须 dump 一次会话列表（**实测约 1.6 秒，会碰手机**），
+这会打破 watch「0 次 adb、不闪屏」的性质。所以分两档：
+
+```powershell
+python scripts/watch.py --once            # 默认：只读磁盘，0 成本，可挂机
+python scripts/watch.py --once --peek      # 额外查一次 o_u，确认「真的没人找我」
+```
+
+**--peek 的输出长这样**：
+
+```
+┌─ 没等到通知 ────────────────────────────────────────
+｜ o_u    列表上所有会话都没有未读角标
+｜        （这是「确认安静」的唯一证据 —— 通知通道给不了）
+└──────────────────────────────────────────────────
+RESULT=IDLE
+```
+
+**★ IDLE 和 UNKNOWN 必须分开（第四轮测试的教训）★**
+
+```
+RESULT=IDLE      通道读到了，且确实没有新东西   → 这是一个证据
+RESULT=UNKNOWN   通道不全，我不知道             → 这不是「没人找你」
+RESULT=NOLINK    根本没有数据源                 → 通知链路没通
+```
+
+原来两种情况都打 `IDLE`，于是「不知道」被读成了「安静」。
+**这正是本项目一直在防的「看起来成功」，只不过这次发生在通知通道上。**
+
 **★ 轮询的是磁盘，不是手机。** 这是它能挂着跑的原因 ——
-0 次 adb、不闪屏、不抹未读。
+0 次 adb、不闪屏、不抹未读。加了 `--peek` 才会碰手机。
 
 **不要自己写轮询哨兵。** 这条链路仓库里已经有了，见 `scripts/watch.py`、
 `scripts/notify/` 和 `skills/06-wechat-notify`。
@@ -817,6 +886,7 @@ python scripts/check_env.py
 | 微信不在前台 | 先 `chain.py locate`，别在别的 App 上执行发送 |
 | 连着 USB 但 adb 掉线 | 换线 / 换口，或 `adb kill-server && adb start-server` |
 | 通知收不到 | `adb reverse tcp:18790 tcp:18790` 有没有做 |
+| `frida.InvalidArgumentError: device not found` | **不是设备问题** —— frida 不会自己起 adb server。先 `adb start-server`。`fish_env.cmd` 和 `hook_final.py` 现在都会自动起 |
 
 **平台限制**：
 
@@ -834,13 +904,15 @@ python scripts/check_env.py
 | 做不到 | 原因 | 现在的样子 |
 |---|---|---|
 | 批量发消息后确认漏没漏 | `send_burst` 故意不做 missing 检测（连发期间变化测不准） | 发完单独调一次 `listen` |
-| 聊天期间靠通知知道对方插话 | 当前会话的通知会被撤回 | 靠 `send()` 的 `missing` |
+| 聊天期间靠通知知道对方插话 | 当前会话的通知会被撤回 | 靠 `send()` 的 `missing`；或用 `watch.py --peek` 查 o_u |
 | 非文本消息的完整内容 | 只拿到类型标记 | 输出 `[图片]` `[表情]` |
 | 跨设备验证 | 只在小米 8 上跑过 | 换设备要重新验 UI 特征 |
 | 换 App 直接用 | `universal.py` 是空壳，**一个 App 都没配过** | 要按 `inner/01-看.md` 重新摸 |
 | 熄屏时自动读消息 | dump 前要先亮屏 | 未自动化 |
 | 感知层抽象 | `perception.py` 只有接口 | 不要以为它是可用组件 |
 | `watch.py` 的端到端 | 手机→PC→落盘→叫醒已实测（2026-12-07）；但「微信真来消息时 SmsForwarder 会不会推」不在本仓库能测的范围 | 第一次用先 `watch.py --once` 手动确认 |
+| hook 抓到的历史不完整 | `MSG_RE` 只认 `wxid_xxx:` 一种形状，实测 6541 个值只留下 30 条 | 基线只保证「有起点」，不保证完整（见假设 23） |
+| 基线里认不出「我发的消息」 | hook 给的是 wxid，没有自己的标识 | `mine` 判断只能靠 `listen` 的屏幕位置（见假设 24） |
 
 **这些边界写在这里，不是要你去补。** 是要你在遇到时认出它 ——
 认出它是「已知的」，而不是「坏了」。

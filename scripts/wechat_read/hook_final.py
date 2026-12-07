@@ -60,6 +60,40 @@ def _find_adb():
 ADB = _find_adb()
 SERIAL = os.environ.get('FISH_PHONE_SERIAL', '<你的设备序列号>')
 
+
+def _ensure_adb_server():
+    """确保 adb server 在跑。
+
+    ★ 为什么必须做这件事（第四轮测试发现）★
+
+    frida-core **自己不会拉起 adb server**，它只枚举一个**已经在跑**的 server。
+    所以在干净环境里（AI 每次工具调用都是新进程，
+    sandbox 里 adb server 不跨调用存活）会得到：
+
+        frida.InvalidArgumentError: device not found
+
+    这个报错**完全指不到真正的原因** ——
+    新手会去查 USB、去换线、去怀疑手机，实际只是 server 没起。
+
+    实测（2026-12-07）：
+        adb kill-server
+        python -c "frida.get_usb_device(8)"   → InvalidArgumentError: device not found
+        adb start-server
+        python -c "frida.get_usb_device(8)"   → OK 设备序列号
+
+    所以这里主动起一次。起不来也不报错 —— 让后面的 frida 调用
+    去报它本来就会报的错，不要在这里造一个新错误。
+    """
+    import subprocess
+    try:
+        subprocess.run([ADB, 'start-server'],
+                       stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=20)
+    except Exception:
+        pass      # 起不来就随它去，后面的报错会指向真正的问题
+
+
+
 def _require_serial():
     """启动时校验设备序列号，缺了立刻给指引。
 
@@ -86,7 +120,45 @@ _require_serial()
 # 设环境变量：$env:FISH_PHONE_SERIAL = 'adb devices 里那个'
 # 或用参数传入。这里是默认值，别人拿到代码要先改这个。
 PKG = 'com.tencent.mm'
+
+# ★ TARGET 现在也可以用命令行传（第四轮测试发现）★
+#
+# 原来只能改文件里的这一行，而 AGENTS.md 第三节的表格写的是
+#     python scripts/wechat_read/hook_final.py
+# 照表格敲就会对着占位符「目标会话」空跑 —— 表格和正文不一致，
+# 而表格才是大多数人照着抄的地方。
+#
+# 两种写法都留着：
+#     python scripts/wechat_read/hook_final.py 群聊A      ← 推荐
+#     python scripts/wechat_read/hook_final.py --chat 群聊A
+#     改文件里的 TARGET = '群聊A'                       ← 旧办法，仍然有效
 TARGET = '目标会话'
+
+
+def _resolve_target():
+    """命令行参数优先于文件里的 TARGET。
+
+    认两种写法：
+        hook_final.py 群聊A
+        hook_final.py --chat 群聊A
+
+    返回 None 表示没给 —— 这时要给出**明确的**指引，
+    而不是默默对着「目标会话」空跑。
+    """
+    import sys
+
+    argv = sys.argv[1:]
+    for i, a in enumerate(argv):
+        if a == '--chat' and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith('--chat='):
+            return a.split('=', 1)[1]
+        if not a.startswith('-') and i == 0:
+            return a
+
+    if TARGET and TARGET != '目标会话':
+        return TARGET
+    return None
 
 
 def msg_type(content):
@@ -216,6 +288,25 @@ if (wcdb.length === 0) {
 
 
 def main():
+    target = _resolve_target()
+    if not target:
+        print('❌ 不知道要读哪个会话')
+        print()
+        print('   三种写法，任选一种：')
+        print('     python scripts/wechat_read/hook_final.py 群聊A')
+        print('     python scripts/wechat_read/hook_final.py --chat 群聊A')
+        print('     或者把文件里的 TARGET = ... 改成会话名')
+        print()
+        print('   会话名可以先这样查：')
+        print('     python scripts/chain.py locate')
+        print()
+        print('   **不指定会话名会对着占位符空跑**，所以这里直接停下来问。')
+        return 2
+
+    globals()['TARGET'] = target
+
+    # frida 不会自己起 adb server —— 先起，否则报 "device not found"
+    _ensure_adb_server()
     dev = frida.get_usb_device(timeout=10)
     v_su('input keyevent KEYCODE_WAKEUP')
     time.sleep(1)
@@ -369,4 +460,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main() or 0)

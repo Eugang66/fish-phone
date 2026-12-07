@@ -48,6 +48,7 @@
     python scripts/watch.py                        一直等（Ctrl-C 停）
     python scripts/watch.py --chat 联系人B             只盯一个会话
     python scripts/watch.py --interval 3           磁盘轮询间隔（默认 2 秒）
+    python scripts/watch.py --peek                 额外查一次 o_u 未读数（会碰手机）
     python scripts/watch.py --all                  连已经读过的也报（调试用）
     python scripts/watch.py --reset                把「已看到哪儿」推到现在
     python scripts/watch.py --json                 输出机器可读的 JSON
@@ -55,11 +56,17 @@
 退出码 / 标记
 -------------
     RESULT=WAKE n=<条数>      有需要你处理的新消息
-    RESULT=IDLE               没有
+    RESULT=IDLE               确认没有新的（通知通道读到了，且没有新东西）
+    RESULT=UNKNOWN            不知道 —— 通道不全，**不等于没人找你**
     RESULT=NOLINK             通知通道没数据（服务没起，或没配 adb reverse）
 
 `RESULT=NOLINK` 值得单独说：它的意思是**通知链路根本没通**，
 不是「没人给你发消息」。分不清这两件事，会让你以为世界很安静。
+
+`--peek` 是第二路眼睛：通知通道有个盲区 —— 你正开着某个会话时，
+那个会话的通知会被系统撤回，于是通知沉默、watch 报安静，而手机上有未读。
+`--peek` 会额外 dump 一次会话列表读 o_u（约 1.6 秒，会碰手机），
+用来确认「真的没人找我」。默认不碰手机，所以挂机时是 0 成本。
 """
 
 import json
@@ -68,7 +75,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.stdout.reconfigure(encoding='utf-8')
+sys.stdout.reconfigure(encoding='utf-8', line_buffering=True)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -127,6 +134,82 @@ def read_records(chat):
         except json.JSONDecodeError:
             continue
     return out
+
+
+# ---------------------------------------------------------------------------
+# 第二路：看一眼手机的未读数（--peek 才用，默认不碰手机）
+# ---------------------------------------------------------------------------
+#
+# ★ 这就是第四轮测试说的「watch 缺的那一路」★
+#
+# 通知通道有个天生的盲区：
+#   你正在微信前台看某个会话时，那个会话的通知会被系统撤回。
+#   于是通知通道对此沉默，watch 报 IDLE，而手机上有 6 条未读。
+#
+# o_u（会话列表上的未读角标）恰好补这个盲区 —— 它不需要通知，
+# 只要没进去读过，数字就在。
+#
+# 但读 o_u 必须 dump 一次会话列表（实测约 1.6 秒），
+# 这会打破 watch「0 次 adb、不闪屏」的性质。所以：
+#
+#   默认      → 只读磁盘，划算，可以挂一整天
+#   --peek    → 额外 dump 一次列表，读 o_u。手动用，别放进循环
+#
+# 这是刻意的取舍：**挂机和准确性不能同时最大化，让使用者自己选。**
+
+
+def peek_unread(chat_filter=None):
+    """dump 一次会话列表，返回 [(会话名, o_u)]。不进任何会话。
+
+    返回 None 表示**当前不在会话列表页**（在聊天页 / 别的 App），
+    此时读不到 o_u —— 这必须和「没有未读」区分开。
+
+    走 listen.unread_count 而不是自己解析，是因为 o_u 和 kbq 的
+    相对位置判据（|dy - 17| < 25）只有一处在维护，
+    复制一份出来早晚会分叉。
+    """
+    try:
+        import listen as L
+        import send_v12 as V
+    except Exception:
+        return None
+
+    try:
+        xml = V.dump()
+        if V.classify(xml) != 'wechat_list':
+            return None
+        ns = V.nodes(xml)
+    except Exception:
+        return None
+
+    names = [n['text'].strip() for n in ns
+             if n['rid'].split('/')[-1] == 'kbq' and n['text'].strip()]
+    out = []
+    for nm in names:
+        if chat_filter and nm != chat_filter:
+            continue
+        try:
+            ou = L.unread_count(nm)
+        except Exception:
+            ou = None
+        out.append((nm, ou))
+    return out
+
+
+def render_peek(tally):
+    """把 o_u 结果渲染成人话。tally 为 None 表示读不到。"""
+    if tally is None:
+        return ('｜ o_u    没查 —— 手机不在微信会话列表页，读不到未读数\n'
+                '｜        （在聊天页 / 别的 App 时就是这种情况。\n'
+                '｜         这**不代表没有未读**。）')
+    hot = [(n, v) for n, v in tally if v]
+    if not hot:
+        return ('｜ o_u    列表上所有会话都没有未读角标\n'
+                '｜        （这是「确认安静」的唯一证据 —— 通知通道给不了）')
+    lines = ['｜ o_u    列表上有未读:']
+    for n, v in hot:
+        lines.append(f'｜          {n}  {v} 条')
+    return '\n'.join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -199,9 +282,20 @@ def seen_before(body, msgs):
 # ---------------------------------------------------------------------------
 
 def collect(chat_filter=None, include_seen=False, reset=False):
-    """返回 (items, status)。
+    """挑出「值得叫醒」的，但**不推进游标**。
 
         status: 'ok' | 'nolink' | 'nochange'
+
+    ★ 为什么这里不推进游标（第四轮测试的教训）★
+
+    原来的写法在 `collect()` 里就 `cursor[chat] = …` 并 `save_cursor()`，
+    而调用方是「收集 → 打印」。一旦打印没送出去（见 emit() 的注释），
+    游标已经前进了 → **那次叫醒永久丢失，而且不可重放**。
+
+        叫醒产生 → 打印进缓冲没发出去 → 游标已推进 → 之后永远 IDLE
+
+    正确的次序是「**先让调用方成功输出，再提交游标**」。
+    所以这里只返回候选，游标由调用方在输出之后显式提交（commit_cursor）。
     """
     idx = load_index()
     chats = list((idx.get('chats') or {}).keys())
@@ -226,7 +320,8 @@ def collect(chat_filter=None, include_seen=False, reset=False):
 
         if reset:
             if recs:
-                cursor[chat] = int(recs[-1].get('receivedAt') or 0)
+                pending = cursor.setdefault('__reset__', {})
+                pending[chat] = int(recs[-1].get('receivedAt') or 0)
             continue
 
         if not fresh:
@@ -240,8 +335,11 @@ def collect(chat_filter=None, include_seen=False, reset=False):
         verdict = seen_before(newest.get('body'), base_msgs)
 
         if verdict and not include_seen:
-            # 已经读过了。游标推进，但不叫醒。
-            cursor[chat] = int(newest.get('receivedAt') or 0)
+            # 已经读过了。游标要推进，但不叫醒。
+            # 这条也要延后提交 —— 否则「已读的消息」和「新消息」的提交时机
+            # 不一致，会让游标语义变得难懂。
+            silent = cursor.setdefault('__silent__', {})
+            silent[chat] = int(newest.get('receivedAt') or 0)
             continue
 
         items.append({
@@ -252,12 +350,30 @@ def collect(chat_filter=None, include_seen=False, reset=False):
             'baseline': base_val,
             'baseline_msgs': base_msgs,
         })
-        cursor[chat] = int(newest.get('receivedAt') or 0)
-
-    if not reset:
-        save_cursor(cursor)
 
     return items, 'ok'
+
+
+def commit_cursor(items, reset=False):
+    """在**输出成功之后**调用，把游标推到这批消息的位置。
+
+    分成两步是为了让「提交」成为一个可以被跳过的动作：
+    输出失败了就不提交，下次还会再叫醒一次 —— 宁可重复叫醒，
+    不可静默丢失。重复叫醒的代价是多看一眼，丢失的代价是「世界很安静」。
+    """
+    cursor = load_cursor()
+
+    if reset:
+        for chat, v in (cursor.pop('__reset__', {}) or {}).items():
+            cursor[chat] = v
+        save_cursor(cursor)
+        return
+
+    for item in items:
+        cursor[item['chat']] = int(item['newest'].get('receivedAt') or 0)
+    for chat, v in (cursor.pop('__silent__', {}) or {}).items():
+        cursor[chat] = v
+    save_cursor(cursor)
 
 
 # ---------------------------------------------------------------------------
@@ -271,9 +387,9 @@ def fmt_clock(ms):
         return '?'
 
 
-def render(item, json_mode=False):
+def render(item, json_mode=False, peek=None):
     if json_mode:
-        return json.dumps({
+        d = {
             'chat': item['chat'],
             'count': len(item['fresh']),
             'batched': item['newest'].get('batched') or 1,
@@ -283,7 +399,10 @@ def render(item, json_mode=False):
             'baseline_last': ((item['baseline_msgs'] or [{}])[-1].get('text')
                               if item['baseline_msgs'] else None),
             'baseline_has_it': item['verdict'],
-        }, ensure_ascii=False)
+        }
+        if peek is not None:
+            d['unread'] = {n: v for n, v in peek}
+        return json.dumps(d, ensure_ascii=False)
 
     n = item['newest']
     chat = item['chat']
@@ -330,6 +449,13 @@ def render(item, json_mode=False):
         lines.append('│            先建基线: python scripts/history.py --import --chat ' + chat)
 
     lines.append('│')
+
+    # 第二路（--peek 才有）：截图一样快的「列表上有几个未读」
+    if peek is not None:
+        for ln in render_peek(peek).splitlines():
+            lines.append(ln)
+        lines.append('│')
+
     lines.append(f'│ 下一步  python scripts/listen.py read {chat}')
     if batched > 1:
         lines.append(f'│         合并了 {batched} 条，read 一次可能不够，看 gap_level 要不要 catchup')
@@ -337,19 +463,90 @@ def render(item, json_mode=False):
     return '\n'.join(lines)
 
 
-def emit(items, json_mode=False):
-    if json_mode:
-        # 机器模式下**任何情况都要有输出**。空输出会让调用方分不清
-        # 「没有新消息」和「脚本崩了」—— 这正是本项目一直在防的那类歧义。
-        print(json.dumps({'status': 'wake' if items else 'idle',
-                          'items': [json.loads(render(i, True)) for i in items]},
-                         ensure_ascii=False, indent=2))
-    else:
-        for it in items:
-            print(render(it))
-            print()
+def emit(items, json_mode=False, status='ok', peek=None):
+    """打印结果，并**强制刷新**。返回是否输出成功。
 
-    print(f'RESULT=WAKE n={len(items)}' if items else 'RESULT=IDLE')
+    ★ 为什么每行都要 flush=True（第四轮测试的教训）★
+
+    Python 的 stdout 在**非 TTY**（管道 / 后台任务 / AI 的工具调用）下
+    默认是**块缓冲**：print 的内容先进内存缓冲区，攒够 8KB 才真正写出去。
+
+    而 AI 跑 watch 的方式正是「后台任务 + 读输出」，天然是管道。
+    于是出现了这个极坏的组合：
+
+        通知到达 → 叫醒产生 → print 进缓冲区（没发出去）
+                 → 游标推进（collect 里已经存盘）
+                 → AI 去读输出：什么都没有
+                 → 之后任何 --once 都是 IDLE
+
+    用户看到的是「watch 说没有新通知」，而手机上有 6 条未读。
+
+    测试者实测：加 `python -u` 后 3 秒内就打印出完整块。
+    但**不能指望使用者永远记得加 -u** —— 正确做法是脚本自己保证。
+
+    flush 之外还要把「输出成功」作为提交游标的前提（见 commit_cursor）。
+
+    ★ IDLE 与 UNKNOWN 的区别（同样来自第四轮测试）★
+
+        RESULT=IDLE      通知通道正常读到了，且没有新东西
+                         → 这是一个**证据**，可以相信「没人找我」
+
+        RESULT=UNKNOWN   通道不全（没有会话索引 / 没调 --peek 时 o_u 未知）
+                         → 这不是「没人找你」，是「不知道」
+
+    原来两种情况都打 IDLE，于是「不知道」被读成了「安静」。
+    这个项目一直在防「看起来成功」，这就是它的通知版。
+    """
+    try:
+        if json_mode:
+            # 机器模式下**任何情况都要有输出**。空输出会让调用方分不清
+            # 「没有新消息」和「脚本崩了」—— 这正是本项目一直在防的那类歧义。
+            payload = {
+                'status': 'wake' if items else (
+                    'unknown' if status != 'ok' else 'idle'),
+                'items': [json.loads(render(i, True, peek)) for i in items],
+            }
+            if peek is not None:
+                payload['unread'] = [{'chat': n, 'count': v} for n, v in peek]
+            elif status == 'ok':
+                payload['unread_checked'] = False
+            print(json.dumps(payload, ensure_ascii=False, indent=2), flush=True)
+        else:
+            for it in items:
+                print(render(it, False, peek), flush=True)
+                print(flush=True)
+
+            if not items and peek is not None:
+                # 没有通知，但看过 o_u —— 把它也交出去，
+                # 否则「通知没来但列表上有未读」这个最关键的信息会丢。
+                print('┌─ 没等到通知 ' + '─' * 40, flush=True)
+                for ln in render_peek(peek).splitlines():
+                    print(ln, flush=True)
+                print('└' + '─' * 50, flush=True)
+
+        if items:
+            print(f'RESULT=WAKE n={len(items)}', flush=True)
+        elif status != 'ok':
+            print('RESULT=UNKNOWN', flush=True)
+            print('  通知通道没有数据源 —— 这不等于「没人找你」，', flush=True)
+            print('  是「不知道」。确认服务起了、adb reverse 做了。', flush=True)
+        elif peek is None:
+            # 没通知、也没查 o_u。这时只能诚实地说「只看了通知这一路」。
+            print('RESULT=IDLE', flush=True)
+            print('  （这次只检查了通知通道，没有查 o_u 未读数。'
+                  '要确认「真的没人找我」，加 --peek。）', flush=True)
+        else:
+            print('RESULT=IDLE', flush=True)
+        return True
+    except (BrokenPipeError, OSError) as exc:
+        # 输出管道断了（调用方挂了）。**不提交游标** —— 下次还会再叫醒，
+        # 宁可重复叫醒，不可静默丢失。
+        try:
+            print(f'⚠ 输出失败（{exc.__class__.__name__}），本次不推进游标，'
+                  f'下次会重新叫醒', file=sys.stderr, flush=True)
+        except Exception:
+            pass
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -360,58 +557,107 @@ def _usage():
     print(__doc__)
 
 
-def one_shot(chat, include_seen, reset, json_mode):
+def one_shot(chat, include_seen, reset, json_mode, peek=False):
     items, status = collect(chat, include_seen, reset)
 
-    if status == 'nolink':
-        if json_mode:
-            print(json.dumps({'status': 'nolink', 'items': []},
-                             ensure_ascii=False))
-        else:
-            print(f'❌ 通知通道没有数据: {NOTIFY_DIR}')
-            print()
-            print('  这有两种可能，必须分清：')
-            print()
-            print('    A. 服务没起 → 先开一个进程:')
-            print('         python scripts/notify/wechat_notify_server.py')
-            print()
-            print('    B. 服务起了但手机没连上 → 补 adb reverse:')
-            print('         adb reverse tcp:18790 tcp:18790')
-            print()
-            print('  只有这两样都做了，微信来消息时才会在这里冒出文件。')
-            print('  **「没有文件」不等于「没人给你发消息」。**')
-        print('RESULT=NOLINK')
-        return 2
-
     if reset:
-        print('✅ 游标已推到当前末尾。下次只看这之后的新通知。')
+        commit_cursor([], reset=True)
+        print('✅ 游标已推到当前末尾。下次只看这之后的新通知。', flush=True)
         return 0
 
-    emit(items, json_mode)
-    return 0 if not items else 0
+    # 第二路：没通知的时候更要问 o_u ——
+    # 「通知通道说没事」和「手机上真的没事」是两回事。
+    tally = peek_unread(chat) if peek else None
+
+    if status == 'nolink' and not items:
+        if json_mode:
+            payload = {'status': 'nolink', 'items': [], 'notify_dir': str(NOTIFY_DIR)}
+            if tally is not None:
+                payload['unread'] = [{'chat': n, 'count': v} for n, v in tally]
+            print(json.dumps(payload, ensure_ascii=False), flush=True)
+        else:
+            print(f'❌ 通知通道没有数据: {NOTIFY_DIR}', flush=True)
+            print(flush=True)
+            print('  这有两种可能，必须分清：', flush=True)
+            print(flush=True)
+            print('    A. 服务没起 → 先开一个进程:', flush=True)
+            print('         python scripts/notify/wechat_notify_server.py', flush=True)
+            print(flush=True)
+            print('    B. 服务起了但手机没连上 → 补 adb reverse:', flush=True)
+            print('         adb reverse tcp:18790 tcp:18790', flush=True)
+            print(flush=True)
+            print('  只有这两样都做了，微信来消息时才会在这里冒出文件。', flush=True)
+            print('  **「没有文件」不等于「没人给你发消息」。**', flush=True)
+
+            if tally is not None:
+                print(flush=True)
+                print('  不过你用了 --peek，手机那边我看到的是：', flush=True)
+                for ln in render_peek(tally).splitlines():
+                    print(ln, flush=True)
+        print('RESULT=NOLINK', flush=True)
+        return 2
+
+    # 通知通道是通的（或至少读到了索引）→ IDLE 才有意义
+    if emit(items, json_mode, status='ok', peek=tally):
+        commit_cursor(items)
+        return 0
+    # 输出失败：不提交游标（下次还会叫醒），并用非零退出码告诉调用方
+    # 「这次没交付成功」，而不是假装成功。
+    print('RESULT=EMIT_FAILED', file=sys.stderr, flush=True)
+    return 3
 
 
-def loop(chat, include_seen, interval):
-    print(f'在看 {NOTIFY_DIR}')
-    print(f'每 {interval} 秒读一次磁盘（不碰手机，不闪屏，不抹未读）')
-    print('Ctrl-C 停')
-    print()
+def loop(chat, include_seen, interval, peek=False):
+    print(f'在看 {NOTIFY_DIR}', flush=True)
+    print(f'每 {interval} 秒读一次磁盘（不碰手机，不闪屏，不抹未读）', flush=True)
+    if peek:
+        print('★ --peek 已开：每轮会额外 dump 一次会话列表读 o_u'
+              f'（约 1.6 秒，会碰手机）', flush=True)
+    print('Ctrl-C 停', flush=True)
+    print(flush=True)
 
     seen = 0
     try:
         while True:
             items, status = collect(chat, include_seen)
+
             if status == 'nolink':
+                # 通道没通时，peek 是唯一的眼睛
                 if seen == 0:
-                    print(f'⚠ 还没有通知数据。确认服务起了、adb reverse 做了。')
+                    print('⚠ 还没有通知数据。确认服务起了、adb reverse 做了。',
+                          flush=True)
+                    if peek:
+                        for ln in render_peek(peek_unread(chat)).splitlines():
+                            print(ln, flush=True)
                     seen = 1
             elif items:
-                emit(items)
+                # 同一个次序：输出成功才提交，失败就保持游标等下一轮重发。
+                if emit(items):
+                    commit_cursor(items)
                 seen = 2
+            else:
+                # 每轮提交「已读消息」的游标（它们不需要叫醒，但要记账），
+                # 否则同一批已读消息会每轮都被扫一遍。
+                commit_cursor([])
+                if peek:
+                    tally = peek_unread(chat)
+                    hot = [(n, v) for n, v in (tally or []) if v]
+                    if hot:
+                        # 通知没响，但列表上有未读 —— 这正是通知通道的盲区
+                        # （你正开着那个会话时通知会被撤回）。
+                        print('┌─ 有未读（通知没响）' + '─' * 33, flush=True)
+                        for ln in render_peek(tally).splitlines():
+                            print(ln, flush=True)
+                        print('│', flush=True)
+                        print(f'│ 下一步  python scripts/listen.py read {hot[0][0]}',
+                              flush=True)
+                        print('└' + '─' * 50, flush=True)
+                        print('RESULT=WAKE n=%d' % len(hot), flush=True)
+                        seen = 2
             time.sleep(interval)
     except KeyboardInterrupt:
-        print()
-        print('停了。')
+        print(flush=True)
+        print('停了。', flush=True)
         return 0
 
 
@@ -427,6 +673,7 @@ def main():
     reset = False
     json_mode = False
     once = False
+    peek = False
     interval = 2.0
 
     i = 0
@@ -435,7 +682,7 @@ def main():
         if a == '--chat':
             i += 1
             if i >= len(args):
-                print('❌ --chat 后面要跟会话名')
+                print('❌ --chat 后面要跟会话名', flush=True)
                 return 1
             chat = args[i]
         elif a == '--interval':
@@ -443,7 +690,7 @@ def main():
             try:
                 interval = max(1.0, float(args[i]))
             except (IndexError, ValueError):
-                print('❌ --interval 后面要跟秒数（>=1）')
+                print('❌ --interval 后面要跟秒数（>=1）', flush=True)
                 return 1
         elif a == '--all':
             include_seen = True
@@ -453,14 +700,16 @@ def main():
             json_mode = True
         elif a == '--once':
             once = True
+        elif a == '--peek':
+            peek = True
         else:
-            print(f'❌ 不认识的选项 {a!r}')
+            print(f'❌ 不认识的选项 {a!r}', flush=True)
             return 1
         i += 1
 
     if once or reset or json_mode:
-        return one_shot(chat, include_seen, reset, json_mode)
-    return loop(chat, include_seen, interval)
+        return one_shot(chat, include_seen, reset, json_mode, peek)
+    return loop(chat, include_seen, interval, peek)
 
 
 if __name__ == '__main__':
