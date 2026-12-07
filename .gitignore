@@ -13,12 +13,16 @@ key*.txt
 
 # 运行时状态（含真实聊天内容）
 .listen_state.json
+.watch_cursor.json
 .round*_state.json
 .fish_inbox.json
 .chat*_state.json
 server.pid
 msg_state.json
 _lastmsg.txt
+
+# 通知转发的落盘目录（含真实聊天内容）
+data/
 
 # 真实聊天内容 —— 永不提交
 *导出*.txt

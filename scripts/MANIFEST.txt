@@ -1,0 +1,83 @@
+# scripts/MANIFEST.txt · 工具清单
+#
+# 这个文件是「这个仓库里应该存在哪些 .py」的唯一答案。
+#
+# tests/check_manifest.py 会拿它和磁盘对照，双向比对：
+#   磁盘有、这里没有   → 有人加了自己写的东西
+#   这里有、磁盘没有   → 有人删了工具，或者改过名
+#
+# 格式：<路径> <状态> [说明]
+#
+# 状态取值（只有这四个）：
+#   ok          在真机上跑通过
+#   partial     跑通了主路径，但有已知未覆盖的分支
+#   skeleton    只有接口，没有实现。**不能拿它当功能用**
+#   failed      这条路走不通，保留仅作经验
+#
+# ★ 加新文件之前，先读 inner/闸门.md 的两个门。
+#   通过闸门才允许加，加完必须在这里登记一行。
+#   没登记的后果不是「不方便」，是 check_manifest.py 报红，
+#   然后下一个 AI 会以为工具不完整，去重写一个。
+#
+# ---------------------------------------------------------------------------
+
+# --- 入口：新会话第一件事 -------------------------------------------------
+
+scripts/check_env.py          ok        环境自检，不碰手机。第一个跑这个
+scripts/_bootstrap.py         ok        路径/编码引导，被其他脚本 import
+
+# --- 发消息 ---------------------------------------------------------------
+
+scripts/send_v12.py           ok        单条发送，最成熟。带 missing 检测
+scripts/send_burst.py         ok        连发，1.4 秒/条。不做 missing 检测（故意的）
+scripts/verify_v12.py         ok        发完之后的位置校验
+scripts/state.py              ok        当前位置判断（package/activity/是否有输入框）
+scripts/chain.py              ok        页面链条：level 0-3+，靠返回式探测
+scripts/channels.py           ok        通道实现：TreeChannel + RootInputChannel
+
+# --- 读消息 ---------------------------------------------------------------
+
+scripts/listen.py             ok        读可视区 + 判断 gap + 补拉
+scripts/overlap.py            ok        重叠检测与合并。纯函数，21 个用例
+scripts/history.py            ok        把完整历史灌成基线状态。解决「没锚点就补不了」
+scripts/watch.py              ok        等：tail 本地通知文件，带基线上下文叫醒。不碰手机
+
+# --- 读完整历史（要重启微信，约 90 秒）------------------------------------
+
+scripts/wechat_read/hook_final.py        ok      Frida hook 微信自己的 SQLite 查询
+scripts/wechat_read/clean_final.py       ok      清洗：xml 换占位符，去噪音
+scripts/wechat_read/fuse.py              ok      融合 Frida 结果和 UI 时间锚点
+scripts/wechat_read/extract_timeline.py  ok      从 UI 树抽时间锚点
+scripts/wechat_read/extract_production.py ok    生产用导出
+scripts/wechat_read/safe_ops.py          ok      危险操作的保护壳
+
+# --- 收通知 ---------------------------------------------------------------
+
+scripts/notify/wechat_notify_server.py   ok      HTTP 服务，存 JSONL
+scripts/notify/sf_payload.py             ok      解析 SmsForwarder 的载荷
+scripts/notify/sfui.py                   ok      读 SmsForwarder 自己的界面
+scripts/notify/read_sf_db.py             ok      读 SmsForwarder 的数据库
+scripts/notify/show.py                   ok      把 JSONL 打印成人能看的格式
+
+# --- 其他 App -------------------------------------------------------------
+
+scripts/qq/send_qq.py         partial   QQ 发送，主路径通了，未做群聊验证
+scripts/qq/send_qq_burst.py   partial   QQ 连发，同上
+
+# --- 未完成的接口 ---------------------------------------------------------
+
+scripts/perception.py         skeleton  感知层的接口定义。**没有实现**
+scripts/universal.py          skeleton  跨 App 的 AppProfile 骨架。**一个 App 都没配过**
+
+# --- 走不通的路（保留作经验，不要跑）--------------------------------------
+
+scripts/wechat_pc/read_messages.py    failed  PC 端解密读库
+scripts/wechat_pc/extract_key.py      failed  密钥派生第 1 版
+scripts/wechat_pc/extract_key2.py     failed  第 2 版（换 IMEI 来源）
+scripts/wechat_pc/extract_key3.py     failed  第 3 版（内存扫密钥）
+scripts/wechat_pc/probe_db.py         failed  探测数据库
+scripts/wechat_pc/probe_memory.py     failed  探测内存
+scripts/wechat_pc/survey_accounts.py  failed  账号枚举
+scripts/wechat_pc/observe_writeback.py failed 观察回写
+scripts/wechat_pc/check_incremental.py failed 增量检查
+scripts/wechat_pc/bench_read_cost.py  failed  读取代价基准
