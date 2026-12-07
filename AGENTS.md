@@ -195,7 +195,8 @@ python tests/check_manifest.py   # 工具清单是否被改动
 | 发消息 | `python scripts/send_v12.py <会话名> "<内容>"` | 设备 |
 | 批量发 | 见下面「批量发」 | 设备 |
 | 读会话 | `python scripts/listen.py read <会话名>` | 设备 |
-| 向上补读 | `python scripts/listen.py catchup <会话名> [--stop-at 文本] [--max-rounds N]` | 设备 |
+| 向上补读（补历史） | `python scripts/listen.py catchup <会话名> [--stop-at 文本] [--max-rounds N]` | 设备 |
+| 追平最新（补 missing） | `python scripts/listen.py catchup <会话名> --forward [--stop-at 文本]` | 设备 |
 | 收通知 | `python scripts/notify/wechat_notify_server.py` | 无需设备（另开进程） |
 | 等新消息（叫醒我） | `python scripts/watch.py --once` | 通知服务在跑 |
 | 确认「真的没人找我」 | `python scripts/watch.py --once --peek` | 设备（多一次列表 dump） |
@@ -382,12 +383,26 @@ from send_burst import send_burst
 
 r = send_burst('会话名', ['第一句', '第二句', '第三句'])
 # 实测 1.4 秒/条，比单条发快 4 倍（一次进会话，全发完）
+# 默认发完回列表（go_home=True），恢复通知通道
 ```
 
-**★ 但要知道**：`send_burst` **完全不做 missing 检测**。这是故意的 ——
-连发期间的变化，用「前后各测一次」根本测不准（中间夹着你自己十几条消息）。
+**★ 但要知道**：`send_burst` **只做粗略的尾部检测**。连发期间的变化，
+用「前后各测一次」根本测不准（中间夹着你自己十几条消息）。
 
-**连发漏没漏，归 `listen` 管，不归 `send_burst` 管。** 发完想确认就调一次 `listen`。
+```
+它会告诉你：进会话前在屏幕上的那些，发完还有几条不在屏幕上了
+它不会告诉你：这十几秒里对方到底说了什么
+```
+
+**★ 发完会回列表（`go_home=True`），这一点很重要 ★**
+
+```
+微信在前台盯着某个聊天页时，该会话的系统通知会被撤回。
+连发的十几秒里，UI 树没在读、通知也被撤回 —— 两条通道同时断。
+回家只多花约 1.5 秒，但把通知通道恢复了。
+```
+
+**连发漏没漏，最终还是归 `listen` 管。** 发完想确认就调一次 `listen`。
 
 **场景 ③：我说一句，想知道对方插了什么**
 
@@ -395,7 +410,8 @@ r = send_burst('会话名', ['第一句', '第二句', '第三句'])
 s = send_v12.send('会话名', '我这句话', return_info=True)
 if s['missing']:
     # 打字那 5-8 秒里，这些被我的消息顶出去了
-    listen.catchup('会话名', stop_at=s['missing'])
+    # ★ forward=True 不能省 —— 这些消息比状态尾部新
+    listen.catchup('会话名', stop_at=s['missing'], forward=True)
 ```
 
 这是唯一一条「发 → 自动知道漏了什么」的链路。
@@ -433,25 +449,47 @@ listen.catchup('会话名', stop_at=[...], max_rounds=2)
 
 | # | 触发条件 | 怎么做 |
 |---|---|---|
-| ① | `send` 返回 `missing` 非空 | 该补，锚点用 `s['missing']` |
+| ① | `send` 返回 `missing` 非空 | 该补，锚点用 `s['missing']`，**必须加 `--forward`** |
 | ② | `listen` 返回 `gap_level == 'real'` | 该补，`listen` 会自动打印 `NEXT=` |
 | ③ | 进会话前 `o_u` 很大 | 该补，而且可能该跳过 catchup 直接上 Frida |
 | ④ | `catchup` 滚满 `max_rounds` 还没命中 | 别滚了，上 Frida |
+
+**★ 判据① 必须加 `--forward`，这是第四轮测试踩出来的 ★**
+
+```
+missing 是「发送期间被顶出去的」→ 它们比状态尾部**更新**
+不加 --forward → catchup 走「补更旧的历史」那条分支
+                → 最新消息被插到状态最前面
+                → 尾部退回旧消息
+                → 下一次 listen 必然 gap=real
+                → 又提示 catchup → 脏状态自我繁殖
+```
 
 **代码已经会主动告诉你**：
 
 ```
 RESULT=OK missing=1
 MISSING=被顶出的那条
-NEXT=catchup 会话名 --stop-at "被顶出的那条"     ← 看到这行就知道下一步
+NEXT=catchup 会话名 --forward --stop-at "被顶出的那条"     ← 带着 --forward
 ```
 
 ```
 RESULT=OK gap=real
-NEXT=catchup 会话名                                ← 同上
+NEXT=catchup 会话名                                ← 这条不需要 --forward
 ```
 
 **看到 `NEXT=none` 就是没事，可以继续。**
+
+**★ 怎么发现状态已经脏了 ★**
+
+条数检查看不出来（44→51 很正常）。要看**尾部**：
+
+```powershell
+python -c "import json,io; d=json.load(io.open('scripts/.listen_state.json',encoding='utf-8')); [print(k, '尾部=', v['messages'][-1]['text'][:30]) for k,v in d.items()]"
+```
+
+**尾部必须是最新的那条。** 如果尾部是你早就在聊的旧话题，
+而新消息跑到了数组开头 —— 状态反了，用 `listen.py read` 正向追一次修复。
 
 ### 补完怎么验证
 
@@ -903,7 +941,8 @@ python scripts/check_env.py
 
 | 做不到 | 原因 | 现在的样子 |
 |---|---|---|
-| 批量发消息后确认漏没漏 | `send_burst` 故意不做 missing 检测（连发期间变化测不准） | 发完单独调一次 `listen` |
+| 批量发消息后确认漏没漏 | `send_burst` 只能做粗略尾部检测（连发期间变化测不准） | 发完单独调一次 `listen` |
+| 连发期间对方说的话 | 发完回列表已恢复通知通道，但那十几秒里 UI 树没在读 | 靠发完的 `listen` 补齐 |
 | 聊天期间靠通知知道对方插话 | 当前会话的通知会被撤回 | 靠 `send()` 的 `missing`；或用 `watch.py --peek` 查 o_u |
 | 非文本消息的完整内容 | 只拿到类型标记 | 输出 `[图片]` `[表情]` |
 | 跨设备验证 | 只在小米 8 上跑过 | 换设备要重新验 UI 特征 |

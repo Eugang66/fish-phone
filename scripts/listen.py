@@ -369,7 +369,7 @@ def gap_level_label(gap):
 # 补拉
 # ---------------------------------------------------------------------------
 
-def catchup(name, stop_at=None, max_rounds=8, verbose=True):
+def catchup(name, stop_at=None, max_rounds=8, verbose=True, forward=None):
     """向上滚动补读更早的消息。
 
     纯读功能，不需要发消息。鱼一直不说话时也能用。
@@ -378,6 +378,11 @@ def catchup(name, stop_at=None, max_rounds=8, verbose=True):
         stop_at: 出现其中任意一条文本就停。
                  通常来自 send() 的返回值 info['missing']。
                  None 表示滚满 max_rounds 次。
+
+        forward: 合并方向。True = 追新的（正向追加），False = 补旧的。
+                 None（默认）= 自动判断。
+                 **把 send 的 missing 传进来时建议显式 forward=True**，
+                 因为 missing 是「发送期间被顶出去的」，一定比状态尾部新。
 
         max_rounds: 最多滚几次。每次约 1.2 秒，补 4-5 条。
 
@@ -428,6 +433,39 @@ def catchup(name, stop_at=None, max_rounds=8, verbose=True):
     # 要等的锚点集合：只用调用方给的。没给就纯滚次数。
     anchors = set(stop_at or [])
 
+    # ★ 方向判定（第四轮测试发现的 bug，见假设 30）★
+    #
+    # merge_scrolled_back 的契约是「chronological 比 prev 更旧」，
+    # 它是给「向上滚补历史」写的。但 send() 的 missing 恰恰相反 ——
+    # 那是发送前就在屏幕上的消息，比 prev 尾部**更新**。
+    #
+    # 把更新的内容喂给「更旧」的分支 → 走 _prepend_new() →
+    # 最新消息被插到状态最前面，尾部退回旧消息 →
+    # 下一次 listen 必然 gap=real → 又提示 catchup → 脏状态自我繁殖。
+    #
+    # 判据用「锚点在 prev 尾部的位置」，而不是「在不在 prev 里」：
+    #   · send 的 missing 是从屏幕抓的，很可能**已经在 prev 里**了
+    #     （只是不在尾部），所以「不在 prev 里」这个判据会漏判。
+    #   · 真正要问的是：锚点是不是 prev 尾部**之后**的东西？
+    #     是 → 正向追加；否 → 老路（向上滚补历史）。
+    #
+    # 怎么算「之后」：看锚点在 prev 里的位置。
+    #   · 锚点一个都不在 prev 里           → 比 prev 新，正向追加
+    #   · 锚点在 prev 里，且最靠后那次
+    #     也不在最后 3 条内                 → prev 之后又过了一段，正向追加
+    #   · 锚点就在 prev 尾部             → 是「接着上次读」，走老路
+    prev_texts = {m['text'] for m in prev}
+    if forward is not None:
+        # 调用方明确说了方向，以它为准
+        forward_mode = bool(forward) and bool(prev)
+    elif anchors and prev:
+        pos = [i for i, m in enumerate(prev) if m['text'] in anchors]
+        if not pos:
+            forward_mode = True
+        else:
+            # max(pos) 是锚点在 prev 里最靠后的位置
+            forward_mode = max(pos) < len(prev) - 3
+
     harvested = []          # 累积（最新在前，因为我们往上滚）
     harvested_fps = set()
     seen_texts = set()
@@ -438,6 +476,53 @@ def catchup(name, stop_at=None, max_rounds=8, verbose=True):
     screen_oldest = None    # 首屏最旧的那条，滚上去后要越过它才算延伸
 
     t0 = time.perf_counter()
+
+    # ★ forward_mode 的读法完全不同（第四轮测试的教训，见假设 30）★
+    #
+    # 向上滚 SWIPE_TO_OLDER 拿到的一定是**更旧**的内容 —— 这是 catchup 的
+    # 本意，但对 send 的 missing 是错的：missing 是「发送期间被顶出去」的，
+    # 它就在**当前屏幕的最新位置**上。
+    #
+    # 所以 forward_mode 不滚，只读首屏（进会话后已经在最新处），
+    # 然后正向追加到状态尾部。滚了反而会把更旧的内容算进来。
+    if forward_mode:
+        cur = read_visible()          # 已经是「旧 → 新」（按 y 从上到下）
+        if cur:
+            harvested = list(cur)
+            seen_texts = {m['text'] for m in cur}
+            hit = next((t for t in anchors if t in seen_texts), None)
+            connected = hit is not None
+            screen_oldest = cur[0]['text']
+        elapsed = (time.perf_counter() - t0) * 1000
+        go_home()
+        merged = list(prev)
+        if harvested:
+            # 首屏本来就是旧→新，直接正向追加，不要再 reversed。
+            # （向上滚的 catchup 才需要 reversed：它累积时是最新在前。）
+            merged = OV.merge_by_overlap(prev, harvested)[0]
+            put_state(name, merged, base_o_u)
+
+        miss = [t for t in (stop_at or []) if t not in seen_texts]
+        if verbose:
+            print(f'=== catchup {name}（正向）===')
+            print(f'  读了 1 屏，{elapsed:.0f}ms（不滚动 —— '
+                  f'要追的消息在最新位置）')
+            print(f'  读到 {len(harvested)} 条')
+            if anchors:
+                if connected:
+                    print(f'  命中锚点: ✅ {hit[:42]!r}')
+                else:
+                    print('  命中锚点: ❌ 不在这一屏'
+                          '（可能已经被顶出一屏以上）')
+            if harvested:
+                print(f'  状态: {len(prev)} → {len(merged)} 条')
+                print(f'  尾部: {merged[-1]["text"][:42]!r}')
+        return {
+            'chat': name, 'caught': len(harvested), 'rounds': 0,
+            'connected': connected, 'hit': hit,
+            'messages': list(harvested),
+            'merged': len(merged), 'forward': True,
+        }
 
     while rounds < max_rounds:
         cur = read_visible()
@@ -486,7 +571,14 @@ def catchup(name, stop_at=None, max_rounds=8, verbose=True):
     # 把补到的内容写回状态
     if harvested:
         chronological = list(reversed(harvested))
-        merged = OV.merge_scrolled_back(prev, chronological)
+
+        if forward_mode:
+            # 正向追加：锚点比 prev 更新，读到的这一屏是「prev 之后发生的事」。
+            # merge_by_overlap 返回 (序列, 重叠数, 方向, 错位)，
+            # 接不上时它会退化成「并集 + 指纹去重」，正好是我们要的。
+            merged = OV.merge_by_overlap(prev, chronological)[0]
+        else:
+            merged = OV.merge_scrolled_back(prev, chronological)
 
         # 写入前自检：新状态不能超过「旧状态 + 本次补到的」。
         # 这是「有点脏就报警，别静默写」——前两次修复都是因为没这个自检，
@@ -504,6 +596,20 @@ def catchup(name, stop_at=None, max_rounds=8, verbose=True):
                 if m['text'] not in {x['text'] for x in prev}
             ]
 
+        # ★ 尾部方向自检 ★
+        # 状态数组的末端必须是「最新」的那条，因为 gap 判定只看尾部。
+        # 如果在追更新的消息，尾部却不含任何锚点/新内容，说明方向又反了。
+        if forward_mode and merged:
+            tail_texts = {m['text'] for m in merged[-3:]}
+            fresh = {m['text'] for m in chronological} - prev_texts
+            if fresh and not (tail_texts & fresh):
+                if verbose:
+                    print()
+                    print('⚠ 合并方向可疑：状态尾部没有本次读到的新内容')
+                    print(f'  尾部: {[m["text"][:20] for m in merged[-3:]]}')
+                    print('  这说明「更新的消息」又被插到前面了 —— '
+                          '先别信这份状态')
+                    print('  可以跑 listen.py read 正向追一次修复')
         put_state(name, merged, base_o_u)
 
     miss = [t for t in (stop_at or []) if t not in seen_texts]
@@ -635,9 +741,15 @@ def main():
             print('   选项：')
             print('     --stop-at <文本>   滚到出现这段文本就停（可以给多个）')
             print('     --max-rounds N     最多滚几次（默认 8）')
+            print('     --forward          追更新的消息（send 的 missing 一律加这个）')
             print()
             print('   不给 --stop-at 就是「无锚点，滚满 N 轮」。')
             print('   那是最难的一条路径 —— 只在「随便往前翻翻」时用。')
+            print()
+            print('   ★ --forward 很重要：状态数组的末端必须是「最新」的那条，')
+            print('     因为 gap 判定只看尾部。追更新的消息却不加这个参数，')
+            print('     最新消息会被插到状态最前面，尾部反而退回旧消息，')
+            print('     于是下一次 listen 又报 gap=real —— 脏状态自我繁殖。')
             return 1
 
         name = sys.argv[2]
@@ -646,6 +758,7 @@ def main():
         # --stop-at 支持多个值，一直到下一个 -- 开头的参数为止
         stop_at = []
         max_rounds = 8
+        forward = None
         i = 0
         while i < len(rest):
             a = rest[i]
@@ -654,6 +767,10 @@ def main():
                 while i < len(rest) and not rest[i].startswith('--'):
                     stop_at.append(rest[i])
                     i += 1
+                continue
+            if a == '--forward':
+                forward = True
+                i += 1
                 continue
             if a == '--max-rounds':
                 i += 1
@@ -674,7 +791,8 @@ def main():
             print(f'⚠ 没有 --stop-at，会滚满 {max_rounds} 轮（无锚点模式）')
         print()
 
-        r = catchup(name, stop_at=stop_at or None, max_rounds=max_rounds)
+        r = catchup(name, stop_at=stop_at or None, max_rounds=max_rounds,
+                    forward=forward)
         if 'error' in r:
             return 2
 
@@ -690,13 +808,23 @@ def main():
             print('# 已经接到上次读到的位置，不用再补了。')
         else:
             print(f'RESULT=OK caught={r.get("caught", 0)} connected=false')
-            # 没接上：给出下一步，但明确说明两个方向
-            print(f'NEXT=catchup {name} --max-rounds {max_rounds * 2}')
-            print(f'# 滚了 {r.get("rounds", 0)} 轮没接到锚点，说明缺口更大。')
-            print('# 两个选择：')
-            print('#   ① 加大 --max-rounds 再滚一次（还要 1.2 秒/轮）')
-            print('#   ② 缺口太大就上 Frida 读数据库（代价 90 秒 + 重启微信）')
-            print('#      python scripts/wechat_read/hook_final.py <会话名>')
+            if r.get('forward'):
+                # 正向模式不滚动，加大 --max-rounds 没有任何用。
+                # 这时候「没接到锚点」的真实含义是「它已经被顶出一屏以上」。
+                print('# 正向模式只读当前一屏，不滚动 —— 所以锚点不在这一屏。')
+                print('# 说明那条已经被顶出可视区，读不到了（不是滚得不够）。')
+                print('# 想往回找就换成向上补旧：')
+                print(f'NEXT=catchup {name} --stop-at "<更早的锚点>"')
+                print('# 或者直接接受「那几条没看到」，不影响继续用。')
+            else:
+                # 没接上：给出下一步，但明确说明两个方向
+                print(f'NEXT=catchup {name} --max-rounds {max_rounds * 2}')
+                print(f'# 滚了 {r.get("rounds", 0)} 轮没接到锚点，'
+                      f'说明缺口更大。')
+                print('# 两个选择：')
+                print('#   ① 加大 --max-rounds 再滚一次（还要 1.2 秒/轮）')
+                print('#   ② 缺口太大就上 Frida 读数据库（代价 90 秒 + 重启微信）')
+                print('#      python scripts/wechat_read/hook_final.py <会话名>')
         return 0
 
     # 旧用法兜底：listen.py 群聊A

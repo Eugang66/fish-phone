@@ -33,7 +33,7 @@ import uiautomator2 as u2
 
 from send_v12 import (chat_info, classify, click_row, clean, dev, dump,
                       ensure_awake, ime_visible, nodes, parse_list, send,
-                      su, wait_for)
+                      su, wait_for, box_text, _go_home_after)
 
 # 《赠汪伦》按逗号断句
 POEM = [
@@ -44,15 +44,27 @@ POEM = [
 ]
 
 
-def send_burst(target: str, messages: list[str], verbose=True) -> dict:
-    """进入会话一次，连续发送多条。"""
+def send_burst(target: str, messages: list[str], verbose=True,
+               go_home=True) -> dict:
+    """进入会话一次，连续发送多条。
+
+    Args:
+        go_home: 发完回会话列表（默认 True）。
+            **为什么默认要回家**（第四轮测试的发现，见假设 31）：
+            微信在前台盯着某个聊天页时，该会话的系统通知会被撤回。
+            连发的这十几秒里，两条收件通道（UI 树 + 通知）同时断，
+            而且不留任何证据 —— 对方说的话就这么过去了。
+            回家只多花约 1.5 秒（下一条要重新进会话），
+            但把通知通道恢复了。
+    """
 
     def log(*a):
         if verbose:
             print(*a)
 
     t_all = time.perf_counter()
-    stats = {'sent': 0, 'failed': 0, 'dumps': 0, 'per_msg_ms': []}
+    stats = {'sent': 0, 'failed': 0, 'dumps': 0, 'per_msg_ms': [],
+             'missing': [], 'went_home': False}
 
     if ensure_awake():
         log('  [wake] 屏幕原本休眠，已唤醒')
@@ -114,6 +126,12 @@ def send_burst(target: str, messages: list[str], verbose=True) -> dict:
         return stats
     log('  ✓ 已进入会话，发送者 %r' % (info['senders'][-3:] or '(无)'))
 
+    # 进入前的屏幕快照 —— 用于发完做尾部差异检测。
+    # 连发期间漏没漏，用「前后各测一次」测不准（中间夹着你自己十几条），
+    # 但至少能回答「有没有东西被顶出去了」。
+    # info['msgs'] 是 [(y, text), ...]，这里只要文本。
+    before_texts = [t for _, t in info['msgs']]
+
     # ---------- 阶段 2：缓存坐标，连续发送 ----------
     log('')
     log('=== 阶段 2：连续发送 %d 条 ===' % len(messages))
@@ -153,11 +171,16 @@ def send_burst(target: str, messages: list[str], verbose=True) -> dict:
         time.sleep(0.35)
 
         # 2.4 校验：每 3 条做一次完整校验，中间用轻量校验
+        #
+        # ★ 用 box_text() 而不是 clean(edit['text'])（假设 25）★
+        # 空输入框的 text 是 hint 文案（'可按住 转文字'），
+        # 直接读 text 会得到非空字符串 → 把成功判成失败。
+        # box_text() 已经处理了「text == hint」的情况。
         need_full = (idx % 3 == 2) or (idx == len(messages) - 1)
         if need_full:
             xml = dump()
             info = chat_info(xml)
-            box_now = clean(info['edit']['text']) if info['edit'] else ''
+            box_now = box_text(xml)
             itop = (info['input_top'] or 2248 * 7 // 8) - 40
             in_msg = [t for y, t in info['msgs'] if msg in t and y < itop]
             ok = bool(in_msg) and not box_now
@@ -169,8 +192,7 @@ def send_burst(target: str, messages: list[str], verbose=True) -> dict:
         else:
             # 轻量校验：只看输入框是否为空（用一次 dump 的代价换可靠性）
             xml = dump()
-            info = chat_info(xml)
-            box_now = clean(info['edit']['text']) if info['edit'] else ''
+            box_now = box_text(xml)
             ok = not box_now
 
         ms = (time.perf_counter() - t_msg) * 1000
@@ -182,6 +204,32 @@ def send_burst(target: str, messages: list[str], verbose=True) -> dict:
             stats['failed'] += 1
             log('  [%d/%d] ✗ %r  (%.0f ms)' % (idx + 1, len(messages), msg, ms))
 
+    # ---------- 阶段 3：尾部检测 + 回家 ----------
+    #
+    # 连发期间的变化「精确测不准」——这点没变（中间夹着自己十几条）。
+    # 但有一件事能测准：**进会话前在屏幕上的那些消息，现在还在不在。**
+    # 不在的 = 被自己这一串消息顶出去了 = 我这十几秒里可能漏看了它们。
+    #
+    # 这是「宁可报得不精确，也不要什么都不报」。原来什么都不报，
+    # 调用方只能靠事后 listen 才发现。
+    try:
+        xml_now = dump()
+        info_now = chat_info(xml_now)
+        now_texts = {t for _, t in info_now['msgs']}
+        gone = [t for t in before_texts if t not in now_texts]
+        if gone:
+            stats['missing'] = gone
+    except Exception:
+        # 检测本身失败不影响「消息已经发出去了」这个事实
+        pass
+
+    if go_home:
+        try:
+            _go_home_after(log)
+            stats['went_home'] = True
+        except Exception:
+            pass
+
     total = (time.perf_counter() - t_all) * 1000
     stats['total_ms'] = total
     log('')
@@ -192,6 +240,28 @@ def send_burst(target: str, messages: list[str], verbose=True) -> dict:
         avg = sum(stats['per_msg_ms']) / len(stats['per_msg_ms'])
         log('  每条平均 %.0f ms' % avg)
         log('  对比：单条完整流程约 5000-7000 ms')
+
+    if stats['missing']:
+        log('')
+        log('  ⚠ 进会话前在屏幕上的 %d 条，现在不在屏幕上了：'
+            % len(stats['missing']))
+        for t in stats['missing']:
+            log('      %r' % (t[:40],))
+        log('    这不一定都是对方新说的（也可能是被你顶掉的旧消息），')
+        log('    但「消失」本身就是「你这十几秒没看到它们」的证据。')
+        log('    想确认就发完调一次 listen。')
+    else:
+        # ★ 没报 missing 不等于没漏（重要）★
+        # 这个检测只覆盖「进会话前就在屏幕上的消息」，而且受
+        # RecyclerView 回收影响：连发把内容顶出去之后，新旧都可能读不到。
+        # 所以它只能证明「我没发现被顶掉的」，不能证明「一条都没漏」。
+        log('')
+        log('  尾部检测：没有发现被顶掉的消息')
+        log('  （这只说明「没检测到」，不等于「一条都没漏」——'
+            '连发期间的变化本身测不准）')
+
+    if stats['went_home']:
+        log('  已回列表（通知通道恢复）')
 
     return stats
 

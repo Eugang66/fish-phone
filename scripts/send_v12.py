@@ -809,9 +809,18 @@ if __name__ == '__main__':
             #
             # 注意：仍然不自动补 —— 补不补取决于那几条重不重要，
             # 只有调用方知道。这里只说「可以补」，不说「我已经补了」。
-            print(f'NEXT=catchup {target} --stop-at "{missing[0]}"')
+            #
+            # ★ --forward 不能省（第四轮测试的教训，见假设 30）★
+            #   missing 一定比状态尾部**新**，所以要正向追加。
+            #   不加这个参数，catchup 会走「补更旧的历史」那条分支，
+            #   把这几条最新消息插到状态最前面 —— 尾部还是旧消息，
+            #   下一次 listen 必然 gap=real，脏状态自我繁殖。
+            print(f'NEXT=catchup {target} --forward '
+                  f'--stop-at "{missing[0]}"')
             print('# 上面这行可以补回被顶出去的消息。'
                   '不补也不影响继续用，只是那几条你没看到。')
+            print('# --forward 必须带着：missing 比状态尾部新，'
+                  '去掉它会把最新消息插到状态最前面。')
         else:
             print('NEXT=none')
     else:
