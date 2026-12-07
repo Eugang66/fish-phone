@@ -675,7 +675,29 @@ def main():
         print()
 
         r = catchup(name, stop_at=stop_at or None, max_rounds=max_rounds)
-        return 2 if 'error' in r else 0
+        if 'error' in r:
+            return 2
+
+        # ---- 机器可读的结论 + 下一步 ----
+        #
+        # catchup 自己不会有「下一步」，但它能判断「补够了没有」：
+        #   connected=True    命中锚点，补到了该补的地方 → 完事
+        #   connected=False   滚满还没命中 → 说明缺口比 max_rounds 能覆盖的大
+        print()
+        if r.get('connected'):
+            print(f'RESULT=OK caught={r.get("caught", 0)} connected=true')
+            print('NEXT=none')
+            print('# 已经接到上次读到的位置，不用再补了。')
+        else:
+            print(f'RESULT=OK caught={r.get("caught", 0)} connected=false')
+            # 没接上：给出下一步，但明确说明两个方向
+            print(f'NEXT=catchup {name} --max-rounds {max_rounds * 2}')
+            print(f'# 滚了 {r.get("rounds", 0)} 轮没接到锚点，说明缺口更大。')
+            print('# 两个选择：')
+            print('#   ① 加大 --max-rounds 再滚一次（还要 1.2 秒/轮）')
+            print('#   ② 缺口太大就上 Frida 读数据库（代价 90 秒 + 重启微信）')
+            print('#      python scripts/wechat_read/hook_final.py <会话名>')
+        return 0
 
     # 旧用法兜底：listen.py 群聊A
     #

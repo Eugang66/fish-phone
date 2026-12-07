@@ -25,6 +25,40 @@
 
 ## 二、进来先做三件事
 
+### 0. 先解决环境变量（★ 不然后面每条命令都要重设）
+
+**这是实测中第一个卡点。** `FISH_PHONE_SERIAL` 只对当前进程有效，
+而 AI 每次工具调用都是新的 shell 进程 —— 不处理的话每条命令前都要重设一遍。
+
+```powershell
+# PowerShell（如果 .ps1 能跑）
+. .\scripts\fish_env.ps1
+
+# cmd（推荐，不受 PowerShell 执行策略限制）
+scripts\fish_env.cmd && python scripts/check_env.py
+```
+
+**为什么推荐 `.cmd`**：
+
+```
+PowerShell 默认执行策略是 Restricted
+→ .ps1 直接 dot-source 会被拒：
+    . : 无法加载文件 ... 因为在此系统上禁止运行脚本
+→ 而 AI 在工具调用里改不了执行策略（Set-ExecutionPolicy 要管理员）
+```
+
+`fish_env.cmd` 会设好三样东西：
+
+| 变量 | 作用 |
+|---|---|
+| `FISH_PHONE_SERIAL` | 设备序列号。改脚本顶部的默认值，或者先设好再调 |
+| `FISH_PHONE_ADB` | adb 路径，自动在常见位置找 |
+| `PYTHONIOENCODING=utf-8` | Windows 控制台默认 GBK，不设中文乱码、emoji 崩 |
+
+**它还顺手解决一个坑**：有些环境（比如 DSH 沙箱）里 `python` 不在 PATH 上，
+直接 `python scripts\xxx.py` 会报 `'python' is not recognized`。
+`fish_env.cmd` 会找到 Python 并加进 PATH。
+
 ### 1. 跑环境自检（不碰手机）
 
 ```powershell
@@ -426,32 +460,52 @@ adb reverse 只要 USB 连着就永远通，而且不受网络环境影响
 ---
 
 ## 六、技能怎么用（重要）
+
 `skills/` 下有 6 份 SKILL.md，是**渐进加载的判断依据**，不是文档。
 
 ### 如果你是 DSH
 
+**用脚本挂载，不要手工复制**：
+
 ```powershell
-# 1. 先建目标目录（不建的话 Copy-Item 会把 SKILL.md 平铺到 skills/ 根下，
-#    造成一个和 01-phone-hardening 同名的重复 skill，覆盖关系不确定）
-New-Item -ItemType Directory -Force "$env:USERPROFILE\.dsh\skills" | Out-Null
+# 挂载（默认用 junction 链接，推荐）
+scripts\mount_skills.cmd
 
-# 2. 只复制目录，不复制根下的散文件
-Get-ChildItem skills -Directory |
-    Copy-Item -Destination "$env:USERPROFILE\.dsh\skills" -Recurse
+# 只看当前状态
+scripts\mount_skills.cmd status
 
-# 3. 自检：必须正好 6 个目录，且每个都有 SKILL.md
-(Get-ChildItem "$env:USERPROFILE\.dsh\skills" -Directory).Count
-Get-ChildItem "$env:USERPROFILE\.dsh\skills" -Directory |
-    ForEach-Object { "$($_.Name): $(Test-Path "$($_.FullName)\SKILL.md")" }
+# 如果这台机器不允许 junction，退回复制模式
+scripts\mount_skills.cmd copy
 ```
 
-**为什么不能写 `Copy-Item -Recurse skills\* 目标\`**：
+**为什么默认用链接而不是复制**：
 
-目标目录不存在时，PowerShell 会把通配符展开成「文件列表」逐个复制，
-结果 `skills\01-phone-hardening\SKILL.md` 变成 `skills\SKILL.md`（平铺）。
-DSH 会把根目录下散的 `.md` 也当成一份 skill 加载，于是出现两份同名 skill，
-哪份生效取决于去重顺序 —— 而 `resourceBase` 会变成 `skills/`，
-skill 里的相对路径引用全部失效。
+```
+复制 = 快照。你以后在仓库里改对了 SKILL.md，
+       挂载点那份还是旧的，你会一直加载过期的指引。
+       第二轮的测试 AI 就撞了这个：
+         「我按实测修正了 skills/04-wechat-listen，但会话加载的还是旧的」
+
+链接 = 永远读当前文件。仓库改一次就生效，不用重新复制。
+```
+
+**为什么用 junction（`mklink /J`）而不是普通符号链接**：
+
+```
+Windows 上建普通 symlink 需要管理员权限或开发者模式
+而目录 junction 不需要 —— 对目录来说效果一样
+```
+
+**★ 改完 skill 要开新会话才生效。** skill 是会话启动时加载的，
+不是每次调用都读。当前会话里改 SKILL.md，当前会话不会变。
+
+**★ 挂载点可能不可写。** 如果 `.dsh\skills` 是只读的，
+`mount_skills.cmd` 会链接失败并自动退回复制模式。
+想确认能写：
+
+```powershell
+"probe" | Out-File "$env:USERPROFILE\.dsh\skills\_w.txt"
+```
 
 6 份的 name 分别是：
 
