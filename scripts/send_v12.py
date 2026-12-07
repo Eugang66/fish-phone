@@ -371,6 +371,13 @@ def box_text(xml):
 
     实测：`text == hint` 时框必空；用户真输了文字，text 会变成输入内容，
     hint 仍是原提示（此时两者不等，正常返回 text）。
+
+    ★ 第二道防线：hint 属性可能根本不在 dump 里 ★
+    第四轮测试记录说这个坑「间歇发作，取决于软键盘是否还开着」。
+    如果 hint 缺失而我们只看 text == hint，那一次就会退回假失败。
+    所以再加一条形状判断：**很短的、带「按住/说话/转文字」这类
+    操作提示词的字符串，不可能是我们输入的聊天内容。**
+    这是启发式，但方向是安全的 —— 它只会让「空框」更容易被认出来。
     """
     i = chat_info(xml)
     if not i['edit']:
@@ -378,10 +385,27 @@ def box_text(xml):
     e = i['edit']
     t = clean(e['text'])
     hint = clean(e.get('hint') or '')
-    # text 等于 hint → 这是提示文案，不是用户输入的内容
+    # 第一道：text 等于 hint → 这是提示文案，不是用户输入的内容
     if hint and t == hint:
         return ''
+    # 第二道：hint 缺失时，用形状兜底（短 + 含操作提示词）
+    if t and len(t) <= 12 and _looks_like_placeholder(t):
+        return ''
     return t
+
+
+# 输入框占位提示的操作词。只用于「hint 属性缺失时」的兜底判断。
+_PLACEHOLDER_WORDS = ('按住', '说话', '转文字', '输入', '发送消息')
+
+
+def _looks_like_placeholder(s):
+    """短且含操作提示词 → 像占位文案，不像真实聊天内容。
+
+    宁可漏判（当成有内容），也不要把占位符当成待发送文字 ——
+    那是因为后者会导致「假失败 → 重发 → 消息重复」，
+    而前者最坏只是多等一次 dump。
+    """
+    return any(w in s for w in _PLACEHOLDER_WORDS)
 
 
 def check_input(msg):
@@ -599,7 +623,23 @@ def send(target, msg, dry=False, verbose=True, go_home=True, return_info=False,
     for y, t in in_msg:
         log('    %r y=%d < %d' % (t[:24], y, itop))
 
-    ok = bool(in_msg) and not box_now
+    # ---- 成功判据 ----
+    #
+    # ★ 主判据是「我刚发的这条出现在消息区」，输入框只作辅助 ★
+    #
+    # 为什么不能反过来（第四轮测试的教训，见假设 25）：
+    #   输入框为空时 text 可能是 hint 文案（'可按住 转文字'），
+    #   而且这个文案**出不出现取决于软键盘是否还开着** —— 间歇发作。
+    #   box_text() 用「text == hint」能挡掉已知情况，但挡不住
+    #   「hint 属性本身没进 dump」的变体。
+    #
+    #   而「目标文本出现在 input_top 上方」是**正面证据**：
+    #   只有真的进到消息区才会命中。它比「框是不是空的」可靠得多。
+    #
+    # 输入框只用来排除一种情况：框里**还留着这段话**（没点中发送）。
+    # 这时即使屏幕上碰巧也有一条一样的（比如上次发的同一条），也不算成功。
+    box_holds_msg = bool(box_now) and box_now == clean(msg)
+    ok = bool(in_msg) and not box_holds_msg
 
     # ---- 检测点 2：点发送之后 ----
     # 对比两次快照，找出「发送前有、发送后没了」的 —— 那些被我的消息顶出去了。
@@ -845,7 +885,21 @@ if __name__ == '__main__':
         print(f'RESULT=FAIL reason={reason}')
         print(f'REASON_TEXT={err}')
 
-    # 退出码：0 成功 / 1 失败。
-    # 本脚本不实现 2 —— 但上面那行 RESULT= 已经把「环境问题 vs 参数问题」
-    # 区分开了，AI 解析那个比解析退出码更准。
+        # ★ not_verified 单独给退出码 2（第四轮测试的建议）★
+        #
+        # 原来所有失败都是 1，于是「真没发出去」和「发出去了没确认」
+        # 只能靠 reason 区分 —— 而调用方最容易犯的错就是看到非 0
+        # 直接重发，于是消息复制了一条（第三轮就是这么坏掉的）。
+        #
+        # 2 的语义是：**不确定**。正确动作是回会话看一眼，
+        # 不是重发。这和「1 = 确定失败，可以重发」区分开了。
+        if reason == 'not_verified':
+            print('# reason=not_verified 表示「不确定」，不是「确定失败」。')
+            print('# 先回会话看最后一条是不是你的：')
+            print(f'#     python scripts/listen.py read {target}')
+            print('# 是你的 → 已发出，不要重发（重发就是同一条发两遍）')
+            print('# 不是你的 → 真没发出去，可以重发')
+            sys.exit(2)
+
+    # 退出码：0 成功 / 1 确定失败 / 2 不确定（not_verified）。
     sys.exit(0 if ok else 1)
