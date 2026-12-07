@@ -1,7 +1,7 @@
 ---
 name: wechat-listen
-description: 在已 root 的 Android 手机上读微信、判断漏读、按需补拉。三层结构：收（列表+通知+未读数兜底）、发（点发送前后各检测一次，返回被顶出的消息）、读（正常聆听 + 滚动补拉）。含重叠检测判据、o_u 的失效边界、实测耗时。
-whenToUse: 要知道微信有没有新消息、读某个会话、怀疑漏读了对方的回复、或者需要补回被顶出屏幕的消息时。和 wechat-automation 配合可以边说边听。
+description: 读消息出现症状时的排查依据——gap_level=real 但补不上、catchup 一直 connected=false、合并后条数暴涨、o_u 和实际读到的不一致、「明明有消息却读到 4 条」。含重叠检测判据、o_u 的失效边界、实测耗时。
+whenToUse: listen.py 报 gap=real、catchup 补不到、或状态文件条数不对劲时。第一次读就是 gap=first 属于正常，不需要读这个 skill。
 ---
 
 # 微信聆听 · 读、检测、补拉

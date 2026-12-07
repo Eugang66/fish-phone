@@ -123,7 +123,7 @@ skills/02-ui-automation/SKILL.md   跨 App 操作方法
 ### 原始记录
 
 ```
-docs/环境判据.md（id 表在"微信"那一节）              微信页面结构（实测 id 表）
+skills/01-phone-hardening/环境判据.md（id 表在"微信"那一节）              微信页面结构（实测 id 表）
 scripts/qq/BASICS_QQ.md        QQ 页面结构
 skills/03-wechat-automation/SKILL.md（坑全在那里）             微信自动化总结（13 个坑）
 skills/02-ui-automation/SKILL.md           通用性证明（AppProfile 抽象）

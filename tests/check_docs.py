@@ -31,7 +31,7 @@ CAPACITY = '4-9'
 CAPACITY_BAD = ['4-14', '4–14', '4～14']
 
 # 路径引用的前缀
-PATH_PREFIXES = ('scripts/', 'skills/', 'docs/', 'tests/')
+PATH_PREFIXES = ('scripts/', 'skills/', 'inner/', 'tests/')
 
 # 运行时生成的路径（文档里可以引用，但仓库里不该存在）
 RUNTIME_PATHS = {
@@ -47,8 +47,8 @@ RUNTIME_PATHS = {
 
 # 检查时跳过这些（历史文档允许过期）
 SKIP_FILES = {
-    'docs/STATUS.md',                     # 已加过期标记，内容就是历史快照
-    'docs/test-reports/',                 # 测试报告是当时的事实记录，不改
+    'inner/案例/STATUS.md',               # 已加过期标记，内容就是历史快照
+    'inner/案例/test-reports/',           # 测试报告是当时的事实记录，不改
 }
 
 

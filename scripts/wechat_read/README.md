@@ -80,6 +80,6 @@ python -m pip install frida pycryptodome
 
 ## 完整指南
 
-[`docs/FRIDA_MOBILE_GUIDE.md`](../../docs/FRIDA_MOBILE_GUIDE.md)
+[`inner/案例/FRIDA_MOBILE_GUIDE.md`](../../inner/案例/FRIDA_MOBILE_GUIDE.md)
 
 那里面有注入时序、三轮失败的教训、以及每一步的判断依据。

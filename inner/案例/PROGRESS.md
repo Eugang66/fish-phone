@@ -65,7 +65,7 @@ s = send_v12.send('群聊A', '内容', return_info=True)
 
 **脚本**：`scripts/wechat_read/hook_final.py`（8.2 KB）
 **Skill**：`skills/05-wechat-history/SKILL.md`（8.9 KB）
-**指南**：`docs/FRIDA_MOBILE_GUIDE.md`（10.9 KB）
+**指南**：`inner/案例/FRIDA_MOBILE_GUIDE.md`（10.9 KB）
 
 **能力**：完整读取聊天历史（实测 36 条 vs UI 树 7 条）
 

@@ -1,7 +1,7 @@
 ---
 name: wechat-notify
-description: 在 Windows 上接收 Android 手机转发的微信通知，按会话归档成 JSONL 供后续读取。包含 SmsForwarder 配置、载荷解析、六个部署坑，以及通知通道的能力边界（聊天期间必然失效）。
-whenToUse: 需要让 AI 在不操作手机时也知道「有人发消息了」，或者正在部署通知转发链路时。
+description: 通知链路不通时的排查依据——PC 端 records 不涨、SmsForwarder 显示成功但服务端没收到、群聊只拿到「[14条]」一行、连着 USB 却走不通。含 SmsForwarder 配置、载荷解析、六个部署坑，以及通知通道的能力边界（聊天期间必然失效）。
+whenToUse: 「挂着等消息」但一直收不到通知、或通知内容拿不全时。要部署这条链路才读它；已经在跑就别读。
 ---
 
 # 微信通知接收 · 经验与思路

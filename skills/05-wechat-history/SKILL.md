@@ -1,7 +1,7 @@
 ---
 name: wechat-history
-description: 在已 root 的 Android 手机上，不依赖电脑读取微信聊天记录的方法。核心是 hook App 自己的 SQLite 查询、抄其结果，而不是自己解密数据库。含 Frida spawn 注入时序、column_bytes 取长度、三轮失败换来的教训。
-whenToUse: 要把手机上的聊天记录取出来做成文本、要给新聊天 App 做同样的读取，或者正在尝试自行解密聊天数据库时。
+description: 微信聊天记录读不全、或需要跨越可视区建立完整基线时的读取依据。核心是 hook App 自己的 SQLite 查询、抄其结果，而不是自己解密数据库。含 Frida spawn 注入时序、column_bytes 取长度、三轮失败换来的教训。
+whenToUse: 需要一次性拿到完整历史（而不是屏幕上的 4-9 条）、或正在尝试自行解密聊天数据库时。先读它，别先写代码。
 ---
 
 # 纯手机端读取聊天记录

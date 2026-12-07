@@ -1,7 +1,7 @@
 ---
 name: android-phone-hardening
-description: 把一台二手/移植 ROM 的 Android 手机变成可日常使用的干净设备：安全审计、root 隐藏、省电、设备身份统一。含实测检查清单、根因链和回滚方法。
-whenToUse: 拿到一台来历不明的手机、移植包导致 App 报「设备环境异常」、待机耗电异常、或要把手机恢复到可信状态时。
+description: 手机环境不对时的排查依据——App 报「设备环境异常」、adb 连不上或频繁掉线、待机耗电异常、root 被检测、通知收不到。含实测检查清单、根因链和回滚方法。
+whenToUse: check_env.py 报阻塞、adb 行为忽好忽坏、或某个 App 认定设备不安全时。排查环境问题读这里，不要从它推出「要重做一台手机」。
 ---
 
 # Android 手机预处理与体检
