@@ -175,6 +175,9 @@ def nodes(xml):
         if b:
             out.append({
                 'text': a.get('text', ''),
+                # content-desc 是头像节点的关键信息（形如「联系人B头像」），
+                # 用来判断「这条消息是谁发的」。以前没解析，所以听不出说话人。
+                'desc': a.get('content-desc', ''),
                 'cls': a.get('class', ''),
                 'rid': a.get('resource-id', ''),
                 'clickable': a.get('clickable') == 'true',

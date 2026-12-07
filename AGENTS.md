@@ -56,7 +56,7 @@ python scripts/check_env.py
 python tests/test_overlap.py
 ```
 
-17 个用例，全部来自真实踩坑。**必须 17/17。**
+21 个用例，全部来自真实踩坑。**必须 21/21。**
 
 如果这里失败，说明你手上的代码有问题，不要继续。
 
@@ -335,8 +335,97 @@ python -c "import json,io; d=json.load(io.open('scripts/.listen_state.json',enco
 
 ---
 
-## 六、技能怎么用（重要）
+## 五·六、收消息有两条通道（★ 不知道这条就会白写一个轮询脚本）
 
+**「听」不是只有「进去 dump 一次」。** 仓库里有两条通道，第二条是事件驱动的。
+
+| 通道 | 怎么触发 | 成本 | 拿得到什么 |
+|---|---|---|---|
+| **① UI 树** | 你主动调 `listen.py read` | 0.45-1.75 秒/次 | 可视区 4-9 条全文 |
+| **② 通知** | 手机收到微信通知时自动 POST | **0（不调模型）** | 一行摘要 + `[N条]` 精确条数 |
+
+### 为什么第二条重要
+
+**如果你要「挂着等消息」，不要写定时 dump 的循环。**
+
+```
+❌ 每 5 秒 dump 一次列表
+   → 每次都要进会话（或至少 dump UI 树）
+   → 屏幕闪、耗电、把未读标记抹掉
+   → 而且一直空转，模型/CPU 都在跑
+
+✅ 用 scripts/notify/ 那条链路
+   → 微信收到消息 → 系统通知 → SmsForwarder → HTTP POST 到 PC
+   → PC 端 wechat_notify_server.py 存成 JSONL
+   → 你在需要时才去读，或者被通知唤起
+```
+
+**通知通道是事件驱动，没有轮询。**
+
+### 完整链路（已实测跑通）
+
+```
+微信收到消息
+  → 系统通知栏
+  → SmsForwarder（监听器已绑定）
+  → POST http://127.0.0.1:18790/     ← 走 adb reverse，不依赖 WiFi
+  → wechat_notify_server.py 存 JSONL
+  → 你读 /?chat=<会话名>&limit=5
+```
+
+### 部署步骤
+
+```powershell
+# 1. PC：起服务（默认只绑 127.0.0.1，配合 adb reverse 正好）
+python scripts/notify/wechat_notify_server.py
+
+# 2. USB：把手机的 18790 映射到 PC 的 18790
+adb -s <serial> reverse tcp:18790 tcp:18790
+
+# 3. 手机：SmsForwarder 通道 Webhook 填 http://127.0.0.1:18790/
+#    模板填 {"chat":"[msg]"}   ← dump 读不到这个框的内容，用截图确认
+
+# 4. 手机：规则 → 应用 → 包名 com.tencent.mm
+
+# 5. 手机：通用设置 → 「转发应用通知」总开关    ← 默认关，最容易漏
+
+# 6. 验证：熄屏，让群里发一条，看 /status 的 records 涨没涨
+```
+
+**★ 为什么用 adb reverse 而不是填 LAN IP**：
+
+```
+LAN IP 会因为 DHCP 变化、防火墙、AP 隔离随时失效
+实测踩过：手机 ping 不通 PC，但 USB 一直连着
+adb reverse 只要 USB 连着就永远通，而且不受网络环境影响
+```
+
+### 通知通道的限制
+
+群聊里微信会把多条消息**合并成一条通知**：
+
+```
+[14条]联系人B: 最后一句话
+```
+
+`batched=14` 表示有 13 条你拿不到内容。**通知只是叫醒信号，内容仍然要进会话 dump 才拿得全。**
+
+### 所以正确的「挂机听」是什么
+
+```
+等 → 通知通道叫醒（事件驱动，不耗资源）
+  → 醒来后进会话 dump 一次（拿全文）
+  → 判断 gap_level，需要就 catchup
+  → 回话
+  → 继续等
+```
+
+**不要自己写轮询哨兵。** 这条链路仓库里已经有了，见 `scripts/notify/` 和
+`skills/06-wechat-notify`。
+
+---
+
+## 六、技能怎么用（重要）
 `skills/` 下有 6 份 SKILL.md，是**渐进加载的判断依据**，不是文档。
 
 ### 如果你是 DSH

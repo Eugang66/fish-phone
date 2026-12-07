@@ -42,15 +42,96 @@ SWIPE_TO_OLDER = 'input swipe 540 300 540 {end} 300'
 # 读
 # ---------------------------------------------------------------------------
 
+# 头像节点的 resource-id 后缀（实测微信 8.0.80）
+AVATAR_RID = 'bk1'
+# 自己的消息气泡右边界（实测 924），对方的在 156-912 之间
+# 注意：对方的长消息也能到 912，所以不能只靠右边界判断
+SELF_RIGHT_EDGE = 920
+# 头像在左还是右，是判断「谁发的」最可靠的依据
+SELF_AVATAR_X = 900
+
+
+def _avatars(xml):
+    """抓出所有头像节点：[(y中心, 昵称, 是否在右)]。
+
+    为什么用头像而不是别的：
+        - 气泡左右边界不可靠：对方的长消息也能到 x2=912，
+          和我的 924 只差 12px，用 900 当阈值必然误判
+        - brc（发送者名）位置不稳：有时在上、有时在下，还会被滚出屏幕
+        - 头像节点的 content-desc 是「<昵称>头像」，而且左右位置固定
+
+    实测：群里两人故意换昵称说「我是联系人B」，按头像仍分得清。
+    """
+    out = []
+    for n in V.nodes(xml):
+        if n['rid'].split('/')[-1] != AVATAR_RID:
+            continue
+        desc = n.get('desc') or ''
+        if not desc.endswith('头像'):
+            continue
+        b = n['bounds']
+        out.append({
+            'y': (b[1] + b[3]) // 2,
+            'name': desc[:-2],              # 去掉「头像」两个字
+            'right': b[0] >= SELF_AVATAR_X,
+            'top': b[1],
+            'bottom': b[3],
+        })
+    return out
+
+
 def read_visible(xml=None):
-    """读当前会话可视区的消息，按 y 从上到下。"""
+    """读当前会话可视区的消息，按 y 从上到下。
+
+    每条消息带上发言人和归属：
+        mine      是不是我发的（按头像左右判断）
+        who       发言人昵称；我自己发的固定为「我」
+        speakers  本屏出现过的人（去重，按首次出现顺序）
+
+    怎么判断谁发的（实测调出来的）：
+        每个气泡旁边有一个头像节点（rid 结尾 bk1，content-desc 是「X头像」）。
+        找和气泡纵向重叠最多的头像，那个头像就是这条消息的主人。
+        右边界 >= 900 的头像是我的。
+    """
     if xml is None:
         xml = V.dump()
 
+    heads = _avatars(xml)
+
     msgs = []
     for n in V.nodes(xml):
-        if n['rid'].split('/')[-1] == 'bkl' and n['text'].strip():
-            msgs.append({'text': n['text'], 'y': n['bounds'][1]})
+        if n['rid'].split('/')[-1] != 'bkl' or not n['text'].strip():
+            continue
+
+        y1, y2 = n['bounds'][1], n['bounds'][3]
+        mine = None
+        who = None
+
+        if heads:
+            # 找纵向重叠最多的头像
+            best = None
+            best_ov = 0
+            for h in heads:
+                ov = min(y2, h['bottom']) - max(y1, h['top'])
+                if ov > best_ov:
+                    best_ov = ov
+                    best = h
+            if best is None:
+                # 没有重叠：取纵向最近的
+                best = min(heads, key=lambda h: abs(h['y'] - (y1 + y2) // 2))
+            mine = best['right']
+            who = '我' if mine else best['name']
+        else:
+            # 没有头像（单聊页面两侧都不显示头像）→ 只能靠气泡右边界粗判
+            mine = n['bounds'][2] >= SELF_RIGHT_EDGE
+            who = '我' if mine else None
+
+        msgs.append({
+            'text': n['text'],
+            'y': y1,
+            'mine': mine,
+            'who': who,
+        })
 
     msgs.sort(key=lambda m: m['y'])
     return msgs
@@ -208,6 +289,13 @@ def listen(name, verbose=True):
     merged = OV.merge(prev, cur, k, direction, offset)
     put_state(name, merged, base_o_u)
 
+    # 本屏出现过的人（去重，按首次出现顺序）
+    speakers = []
+    for m in cur:
+        w = m.get('who')
+        if w and w not in speakers:
+            speakers.append(w)
+
     result = {
         'chat': name,
         'count': len(cur),
@@ -218,6 +306,10 @@ def listen(name, verbose=True):
         'gap_level': gap,
         'gap_reason': reason,
         'messages': [m['text'] for m in cur],
+        # 谁说的 —— 群聊里这比内容本身还重要
+        'who': [m.get('who') for m in cur],
+        'mine': [m.get('mine') for m in cur],
+        'speakers': speakers,
         'merged_count': len(merged),
         'baseline_o_u': base_o_u,
     }
@@ -226,8 +318,12 @@ def listen(name, verbose=True):
         print(f'=== {name} ===')
         print(f'  读到 {len(cur)} 条:')
         for m in cur:
-            print(f'    {m["text"][:52]!r}')
+            w = m.get('who')
+            tag = f'{w}: ' if w else ''
+            print(f'    {tag}{m["text"][:52]!r}')
         print()
+        if speakers:
+            print(f'  本屏出现: {", ".join(speakers)}')
         print(f'  进会话前 o_u: {base_o_u or "（无未读）"}')
 
         if gap == 'first':

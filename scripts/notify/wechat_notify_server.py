@@ -35,6 +35,12 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# Windows 默认控制台是 GBK，print('⚠ ...') 会直接崩：
+#   UnicodeEncodeError: 'gbk' codec can't encode character '\u26a0'
+# 而且崩在启动阶段，看起来像「服务起不来」。
+# 其他 scripts/*.py 都有这一行，唯独这个文件漏了。
+sys.stdout.reconfigure(encoding='utf-8')
+
 # SmsForwarder 的 [msg] 是多行载荷，解析逻辑单独放一个文件
 sys.path.insert(0, str(Path(__file__).parent))
 from sf_payload import (  # noqa: E402
@@ -51,13 +57,34 @@ PORT = int(os.environ.get('WECHAT_NOTIFY_PORT', '18790'))
 # 默认只绑本机。手机要推送必须显式设 WECHAT_NOTIFY_BIND。
 # 为什么默认保守：这个服务没有鉴权，绑 0.0.0.0 等于同 WiFi 下谁都能读你的微信消息。
 BIND = os.environ.get('WECHAT_NOTIFY_BIND', '127.0.0.1')
+
+# 存储目录：默认放在**仓库内**的 data/ 下。
+#
+# 为什么不用 ~/.fish-phone/（早期版本用的是这个）：
+#   实测踩过 —— 在 DSH 等沙箱环境里，家目录不可写，
+#   append() 抛 PermissionError，而异常没被 catch，
+#   结果手机端收到「unexpected end of stream」，看起来像网络问题。
+#
+# 为什么不用 ~/.dsh/：
+#   那是 DSH 的配置目录，把真实聊天记录混进去会污染 profile，
+#   删 profile 时容易误删。
+#
+# 仓库内最省事：装在哪就写在哪，卸载就是删目录，沙箱也一定可写。
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 STORE = Path(os.environ.get('WECHAT_NOTIFY_DIR')
-             or Path.home() / '.fish-phone' / 'wechat-notify')
-# 为什么不用 ~/.dsh/wechat-notify：
-#   .dsh 是 DSH 的配置目录，插件、profile、会话都存在那儿。
-#   把业务数据（真实聊天记录）混进去，一是污染，二是删 profile 时容易误删。
-#   独立的 ~/.fish-phone/ 更干净，也便于「卸载就删一个目录」。
+             or _REPO_ROOT / 'data' / 'wechat-notify')
 MAX_PER_CHAT = int(os.environ.get('WECHAT_NOTIFY_MAX', '1000'))
+
+
+class StoreError(Exception):
+    """存储层失败（目录不可写、磁盘满等）。
+
+    单独定义一个异常类型，是为了让 HTTP 层能区分：
+        解析错 → 400（对方发的东西不对）
+        存储错 → 500 + 明确原因（本机环境问题）
+
+    不能让它像以前那样直接断流 —— 那会让「目录不可写」看起来像「网络不通」。
+    """
 
 # 命中这些词的消息会标 important
 IMPORTANT_KEYWORDS: list[str] = []
@@ -165,23 +192,39 @@ class Store:
         return self.root / f'{safe}.jsonl'
 
     def append(self, rec: dict) -> None:
+        """追加一条记录。
+
+        写失败时必须把原因抛清楚，不能让它变成「手机端断流」。
+
+        实测踩过的坑：
+            存储目录不可写（PermissionError）时，异常从 Handler 里逃出去，
+            HTTP 连接直接断掉，手机端 SmsForwarder 的 Logs 里只看到
+            「unexpected end of stream on Connection{127.0.0.1:18790}」。
+            看起来像网络问题，实际是服务端崩了，排查方向完全错。
+        """
         with self.lock:
-            line = json.dumps(rec, ensure_ascii=False) + '\n'
-            with self.file_for(rec['chat']).open('a', encoding='utf-8') as f:
-                f.write(line)
+            try:
+                line = json.dumps(rec, ensure_ascii=False) + '\n'
+                with self.file_for(rec['chat']).open('a', encoding='utf-8') as f:
+                    f.write(line)
 
-            entry = self.index['chats'].setdefault(rec['chat'], {'count': 0})
-            entry['count'] += 1
-            entry['lastAt'] = rec['time']
-            entry['lastText'] = rec['rawText']
-            entry['lastBody'] = rec['body']
-            entry['lastSender'] = rec['sender']
-            if rec['important']:
-                entry['important'] = entry.get('important', 0) + 1
+                entry = self.index['chats'].setdefault(rec['chat'], {'count': 0})
+                entry['count'] += 1
+                entry['lastAt'] = rec['time']
+                entry['lastText'] = rec['rawText']
+                entry['lastBody'] = rec['body']
+                entry['lastSender'] = rec['sender']
+                if rec['important']:
+                    entry['important'] = entry.get('important', 0) + 1
 
-            self.index_path.write_text(
-                json.dumps(self.index, ensure_ascii=False, indent=2),
-                encoding='utf-8')
+                self.index_path.write_text(
+                    json.dumps(self.index, ensure_ascii=False, indent=2),
+                    encoding='utf-8')
+            except OSError as exc:
+                raise StoreError(
+                    f'写存储失败（目录 {self.root}）：{exc}. '
+                    f'检查目录是否可写，或用环境变量 WECHAT_NOTIFY_DIR '
+                    f'指向一个可写目录。') from exc
 
     def trim(self, chat: str) -> None:
         recs = self.read(chat, 10 ** 9)
@@ -278,8 +321,19 @@ class Handler(BaseHTTPRequestHandler):
             rec = to_record(item)
             if not rec:
                 continue
-            STORE_OBJ.append(rec)
-            STORE_OBJ.trim(rec['chat'])
+            try:
+                STORE_OBJ.append(rec)
+                STORE_OBJ.trim(rec['chat'])
+            except StoreError as exc:
+                # 存储挂了要明确告诉对方「是本机写不进去」，
+                # 不能让它断流变成「网络问题」。
+                print(f'  ❌ 存储失败：{exc}', flush=True)
+                return self._send(500, {
+                    'ok': False,
+                    'error': 'store_error',
+                    'detail': str(exc),
+                    'hint': '设 WECHAT_NOTIFY_DIR 指向可写目录后重启服务',
+                })
             accepted.append({'chat': rec['chat'], 'time': rec['time']})
             print(f"  + [{rec['chat']}] {rec['sender'] or '(无前缀)'}: "
                   f"{rec['body'][:40]}", flush=True)

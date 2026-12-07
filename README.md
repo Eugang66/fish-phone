@@ -111,7 +111,7 @@ python scripts/listen.py catchup 目标会话
 
 ```powershell
 python tests/test_overlap.py
-# 17 个用例，全部来自真实踩坑
+# 21 个用例，全部来自真实踩坑
 ```
 
 ---
@@ -271,7 +271,7 @@ fish-phone/
 │   └── test-reports/           六轮真机测试记录
 │
 └── tests/                纯函数单元测试（不需要设备）
-    └── test_overlap.py   17 个用例，对应 17 个真实踩过的坑
+    └── test_overlap.py   21 个用例，对应 21 个真实踩过的坑
 ```
 
 ---

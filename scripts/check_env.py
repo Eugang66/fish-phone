@@ -359,8 +359,15 @@ def check_screen():
     state = m.group(1)
     if state == 'Awake':
         return c.ok('Awake')
-    return c.warn(f'{state}（dump 会返回空）',
-                  'adb shell input keyevent KEYCODE_WAKEUP')
+
+    # 必须走 su。实测：非 root shell 下 `input keyevent` 会报
+    #   SecurityException: Injecting input events requires the caller
+    #   to have the INJECT_EVENTS permission
+    # 而 root shell 可以。所以提示里要带 su，否则照着敲会失败。
+    return c.warn(
+        f'{state}（dump 会返回空）',
+        'adb shell su -c "input keyevent 224"   '
+        '（224 = KEYCODE_WAKEUP；不加 su 会报 INJECT_EVENTS 权限错误）')
 
 
 def check_wechat():
