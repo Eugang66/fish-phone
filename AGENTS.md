@@ -591,6 +591,36 @@ LAN IP 会因为 DHCP 变化、防火墙、AP 隔离随时失效
 adb reverse 只要 USB 连着就永远通，而且不受网络环境影响
 ```
 
+**★ reverse 什么时候会丢（实测清楚，别记错）★**
+
+第四轮测试记录说「adb reverse 不跨工具调用存活」——**这个说法不准确**。
+实测（2026-12-07）：
+
+```
+同一台机器上连续三次独立工具调用 → reverse --list 三次都还在 ✅
+adb kill-server 之后再查        → 空了 ❌
+重新 adb reverse ...            → 又在了 ✅
+```
+
+所以准确的说法是：
+
+```
+reverse 是 adb **server 侧**的状态
+  → server 活着，就一直有效，跨多少次工具调用都行
+  → server 重启（kill-server / 换了 adb 版本 / 机器重启）就没了
+```
+
+**挂机前先确认它还在**：
+
+```powershell
+adb reverse --list
+# 应该有: UsbFfs tcp:18790 tcp:18790
+# 空的 = 映射丢了，重新做一次
+```
+
+**`scripts/notify/start-server.bat` 现在会自动做这一步**，
+并明确打印成功还是失败 —— 失败时会告诉你怎么补。
+
 ### 通知通道的限制
 
 群聊里微信会把多条消息**合并成一条通知**：
