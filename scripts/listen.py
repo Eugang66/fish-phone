@@ -158,7 +158,21 @@ def enter_chat(name):
 
 
 def go_home():
-    """回列表。回家后重进会话会回到最新位置（实测）。"""
+    """回微信会话列表。回家后重进会话会回到最新位置（实测）。
+
+    ★ 语义边界（第五轮测试纠正过 AI 三次的地方）★
+    「回家」= 微信回到**自己的会话列表页**（com.tencent.mm/.ui.LauncherUI）。
+    它**不等于**「微信退到后台」：
+
+      · 微信在前台 → 该会话的通知会被系统撤回（这是本项目选择
+        「读/发完必须回列表」的根本原因 —— 回列表 = 恢复通知通道）。
+      · 微信退到桌面后台 → 通知才完全正常。
+
+    所以 go_home() 只保证「不在聊天页」，不保证「微信在后台」。
+    如果之后想完全恢复通知，需要再按一次 HOME 让微信退到后台。
+    第五轮最后留下的未解问题：go_home() 后微信仍在前台，
+    通知通道是否真的恢复 —— 见 inner/案例/test-reports/TEST_ROUND5（fg_vs_bg 实验）。
+    """
     if V.classify(V.dump()) == 'wechat_list':
         return True
     for _ in range(2):
@@ -354,6 +368,33 @@ def listen(name, verbose=True):
 
         print()
 
+    # ★ 读完必须回家（第五轮 P0-1，全项目最隐蔽的坑）★
+    #
+    # 微信在前台盯着某个聊天页时，**这个会话的通知会被系统撤回**。
+    # 换句话说：不进会话 = 通知通道活着；一进会话 = 通道悄悄死了。
+    # 所以「读完了」不只是完成一次 UI 操作 —— 它同时决定了
+    # 通知通道（唯一不用轮询的叫醒方式）还活不活着。
+    #
+    # 不回列表 = 悄悄关掉自己的通知通道，之后 watch.py 永远安静。
+    # 你以为「世界很安静」，其实只是「没人叫你」——这正是本项目
+    # 反复警告的「看起来成功」。
+    #
+    # 这条规则曾经只写在 AGENTS.md 里（靠 AI 自觉的纪律），但纪律
+    # 靠不住：第五轮之前每次读都停在聊天页，前几轮的测试 AI 太聪明，
+    # 自己会补一个回家动作，把这个缺陷掩盖了。第一轮遇到照文档执行、
+    # 不自己发挥的 AI，缺陷立刻现形。
+    #
+    # 所以现在把它做成 listen 自己的行为（不是纪律，是代码）：
+    # 无论读成读败，结束前无条件回到列表。AI 不需要记得这条规则，
+    # 也不需要决定「要不要回家」——没有选择，代码替它做。
+    go_home()
+    if verbose:
+        print()
+        print('  ✓ 已回会话列表（不在聊天页了）')
+        print('    （微信在前台盯着聊天页时，该会话的通知会被撤回；')
+        print('      回列表 = 至少不在聊天页。注意微信仍在**前台**，')
+        print('      通知通道是否完全恢复需实测 —— 见本轮 fg_vs_bg 实验。）')
+
     return result
 
 
@@ -465,6 +506,36 @@ def catchup(name, stop_at=None, max_rounds=8, verbose=True, forward=None):
         else:
             # max(pos) 是锚点在 prev 里最靠后的位置
             forward_mode = max(pos) < len(prev) - 3
+    else:
+        # ★ 无锚点分支（第五轮 P0-2：这里以前没有 else）★
+        #
+        # 第五轮的坑：NEXT=catchup 群聊A（gap=real 时 listen 自动打印的）
+        # 没有 --stop-at（stop_at=None → anchors 空），forward 也没传。
+        # 于是 forward_mode **从头到尾没被赋值**，到下面
+        # `if forward_mode:` 直接 UnboundLocalError —— 整个脚本崩。
+        # 这是全仓库唯一一处「照文档操作必崩」的地方（测试者原话）。
+        #
+        # 修复：无锚点时走老路（向上滚补历史，forward_mode=False），
+        # 绝不崩；同时把「两种没锚点」说清楚，引导 AI 下一步：
+        #
+        #   · prev 为空（没有基线）→ 不建基线的 catchup 必然 connected=false，
+        #     再怎么滚都接不上。正确动作是建基线，不是重试。
+        #   · prev 有但没传 --stop-at → 滚满 max_rounds 次，把能看到的
+        #     旧消息全收进来；想精确停在某条，就传 --stop-at。
+        forward_mode = False
+        if verbose:
+            if not prev:
+                print('⚠ 没有基线（.listen_state.json 里没有这个会话）', flush=True)
+                print('   catchup 是「从上次读到的地方往回找」，没有起点就永远接不上。', flush=True)
+                print('   正确动作：先 python scripts/history.py --import --chat '
+                      f'{name!r} 建基线，再回来 catchup；不要再空滚。', flush=True)
+            else:
+                print(f'⚠ 没有给锚点（--stop-at 为空），按老路向上滚 {max_rounds} 次', flush=True)
+                print('   会把能看到的旧消息都收进来。', flush=True)
+                print('   如果目标是「找到某条漏掉的消息」，加 --stop-at 精确停：', flush=True)
+                print('     python scripts/listen.py catchup '
+                      f'{name!r} --stop-at "漏掉的那句"', flush=True)
+            print(flush=True)
 
     harvested = []          # 累积（最新在前，因为我们往上滚）
     harvested_fps = set()
@@ -565,7 +636,7 @@ def catchup(name, stop_at=None, max_rounds=8, verbose=True, forward=None):
 
     elapsed = (time.perf_counter() - t0) * 1000
 
-    # 回家：回到最新，顺便恢复通知
+    # 回家：回到列表（不在聊天页了；微信仍在前台，见 go_home 的语义边界）
     go_home()
 
     # 把补到的内容写回状态

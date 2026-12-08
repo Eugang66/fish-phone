@@ -641,19 +641,45 @@ def loop(chat, include_seen, interval, peek=False):
                 commit_cursor([])
                 if peek:
                     tally = peek_unread(chat)
-                    hot = [(n, v) for n, v in (tally or []) if v]
-                    if hot:
-                        # 通知没响，但列表上有未读 —— 这正是通知通道的盲区
-                        # （你正开着那个会话时通知会被撤回）。
-                        print('┌─ 有未读（通知没响）' + '─' * 33, flush=True)
-                        for ln in render_peek(tally).splitlines():
-                            print(ln, flush=True)
-                        print('│', flush=True)
-                        print(f'│ 下一步  python scripts/listen.py read {hot[0][0]}',
-                              flush=True)
-                        print('└' + '─' * 50, flush=True)
-                        print('RESULT=WAKE n=%d' % len(hot), flush=True)
-                        seen = 2
+                    if tally is None:
+                        # ★ 读不到 ≠ 没有未读（第五轮 P0-3）★
+                        #
+                        # 第五轮的坑：这里原来是 `(tally or [])` ——
+                        # 把「手机不在列表页，读不到 o_u」（None）
+                        # 和「列表上确实没有未读」（[]）压成了一回事。
+                        # 于是主通道（通知）断了、副通道（--peek）也报安静，
+                        # 整个 watch 看起来一切正常 —— 而手机上有 6 条未读。
+                        # 这正是本项目最怕的「看起来成功」。
+                        #
+                        # 同一轮提交里 one_shot() 已经用 `if tally is not None`
+                        # 处理对了，唯独 loop() 漏了 —— 一个对、一个错，
+                        # 第五轮的 AI 正好只挂了 loop()，直接踩中。
+                        #
+                        # 修复原则（本项目铁律）：「不知道」永远不能等于
+                        # 「确认安静」。None 就是 None，绝不 or []。
+                        print('⚠ o_u 读不到 —— 微信不在会话列表页'
+                              '（在聊天页 / 别的 App）', flush=True)
+                        print('  这**不代表**没有未读 —— 如果你正开着某个会话，'
+                              '那个会话的通知已经被系统撤回了。', flush=True)
+                        print('  两条通道此刻都不可信。', flush=True)
+                        print('  下一步：退出聊天页到微信列表，再 --peek 一次；'
+                              '或直接 listen 进去看。', flush=True)
+                        print('RESULT=UNKNOWN', flush=True)
+                        seen = 3
+                    else:
+                        hot = [(n, v) for n, v in tally if v]
+                        if hot:
+                            # 通知没响，但列表上有未读 —— 这正是通知通道的盲区
+                            # （你正开着那个会话时通知会被撤回）。
+                            print('┌─ 有未读（通知没响）' + '─' * 33, flush=True)
+                            for ln in render_peek(tally).splitlines():
+                                print(ln, flush=True)
+                            print('│', flush=True)
+                            print(f'│ 下一步  python scripts/listen.py read {hot[0][0]}',
+                                  flush=True)
+                            print('└' + '─' * 50, flush=True)
+                            print('RESULT=WAKE n=%d' % len(hot), flush=True)
+                            seen = 2
             time.sleep(interval)
     except KeyboardInterrupt:
         print(flush=True)

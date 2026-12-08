@@ -423,6 +423,38 @@ def check_notify_service():
                   'python scripts/notify/wechat_notify_server.py')
 
 
+# ★ adb reverse 检查（第五轮 §9-7 的坑，补上前 check_env 查不出来）★
+#
+# 第五轮测试者的经历：watch.py 永久 NOLINK，反复重启服务、重做 reverse，
+# 而 check_env.py 全绿（它只查了 18790 端口，没查 reverse 映射）。
+# 链路有四段（微信→通知栏→转发器→PC），watch 只能看到最后一段；
+# reverse 断了，前面三段怎么对都是白搭 —— 而它不在当时的自检里。
+#
+# reverse 是 adb **server 侧**的状态：
+#   · server 活着（含每次工具调用各自拉起的）→ 映射一直在 ✅（12-07 实测）
+#   · server 重启（kill-server / USB 重插 / 换 adb 版本）→ 映射丢了 ❌
+# 所以「每次工具调用都丢」这个说法不准确：只要 server 没重启，它就在。
+# 但正因为只有 server 重启才丢，现象「手机推不过来」才特别难联想到 reverse。
+def check_reverse():
+    c = Check('adb reverse')
+
+    # 通知服务没在跑时，reverse 有没有都无所谓（watch 反正 NOLINK）
+    svc = check_notify_service()
+    if svc.level != OK:
+        return c.warn('跳过（通知服务没起，reverse 暂无意义）')
+
+    if not _device_ready()[0]:
+        return c.warn('跳过（设备未就绪）')
+
+    out, _ = _adb(['reverse', '--list'])
+    if 'tcp:18790' in out:
+        return c.ok('tcp:18790 → tcp:18790（通知链路可用）')
+
+    return c.block(
+        'reverse 映射缺失（通知链路会永久 NOLINK）',
+        'adb reverse tcp:18790 tcp:18790   （服务在跑时，手机才能把通知 POST 过来）')
+
+
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
@@ -447,6 +479,7 @@ def main():
         check_screen(),
         check_wechat(),
         check_notify_service(),
+        check_reverse(),
     ]
 
     for c in checks:
