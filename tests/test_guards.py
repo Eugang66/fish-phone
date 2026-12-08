@@ -150,6 +150,21 @@ def test_peek_not_checked_says_so():
         f'没查 o_u 却没说清楚，读者会以为两条通道都查了:\n{out}')
 
 
+def test_wake_next_steps_include_list():
+    """叫醒后的下一步必须是「先回列表，再读」（第六轮的标准流程）。
+
+    为什么这条也值得钉：
+      叫醒时微信可能停在任何页面。先 chain.py list 让状态可预测，
+      失败时才能分清「页面问题」和「会话名问题」。
+      如果哪天有人把这一步删了，这个用例会红。
+    """
+    joined = '\n'.join(watch.next_steps('联系人B'))
+    assert 'chain.py list' in joined, '叫醒后没有「先回列表」这一步'
+    assert 'listen.py read 联系人B' in joined, '叫醒后没有「读会话」这一步'
+    assert joined.index('chain.py list') < joined.index('listen.py read'), (
+        '顺序反了：必须先回列表，再读')
+
+
 # ---------------------------------------------------------------------------
 # 4. 没接上不许叫 OK（第六轮 BUG-05）
 # ---------------------------------------------------------------------------

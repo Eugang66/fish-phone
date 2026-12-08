@@ -456,11 +456,35 @@ def render(item, json_mode=False, peek=None):
             lines.append(ln)
         lines.append('│')
 
-    lines.append(f'│ 下一步  python scripts/listen.py read {chat}')
+    lines.extend(next_steps(chat))
     if batched > 1:
         lines.append(f'│         合并了 {batched} 条，read 一次可能不够，看 gap_level 要不要 catchup')
     lines.append('└' + '─' * 50)
     return '\n'.join(lines)
+
+
+def next_steps(chat):
+    """叫醒之后的标准第一步（第六轮加的）。
+
+    ★ 为什么先 chain.py list，而不是直接 listen ★
+
+    叫醒时微信可能停在任何页面 —— 聊天页 / 公众号 / 通讯录 / 甚至不在微信。
+    直接 listen 也不是不行（enter_chat 内部会回列表），但先 list 有两个好处：
+
+      1. **状态可预测**：后面如果 listen 失败，你能分清是「页面问题」
+         还是「会话名问题」。不先归零，两种原因混在一起，只能猜。
+      2. **恢复通知通道**：回列表 = 不在聊天页，那个会话的通知才不会被撤回。
+
+    成本约 0.5-1.5 秒（一次 dump）。这就是「每一步都可解释」的代价。
+
+    注意：**不自动跑**。watch 的立身之本是「0 次 adb、不碰手机」，
+    在里面偷偷跑设备命令会让「挂着等」变得又慢又闪屏。
+    所以它只把命令打出来，跑不跑由调用方决定。
+    """
+    return [
+        '│ 先回列表  python scripts/chain.py list',
+        f'│ 下一步  python scripts/listen.py read {chat}',
+    ]
 
 
 def emit(items, json_mode=False, status='ok', peek=None):
@@ -561,6 +585,7 @@ def emit(items, json_mode=False, status='ok', peek=None):
                 print('  通知通道和 o_u 不一致时，先信 o_u：它只在你没进去读过时才有数，',
                       flush=True)
                 print('  而通知可能被你正开着的会话撤回了。', flush=True)
+                print('  先回列表：python scripts/chain.py list', flush=True)
                 print('  下一步：python scripts/listen.py read '
                       f'{hot[0][0]}', flush=True)
             else:
@@ -696,8 +721,9 @@ def loop(chat, include_seen, interval, peek=False):
                         print('  这**不代表**没有未读 —— 如果你正开着某个会话，'
                               '那个会话的通知已经被系统撤回了。', flush=True)
                         print('  两条通道此刻都不可信。', flush=True)
-                        print('  下一步：退出聊天页到微信列表，再 --peek 一次；'
-                              '或直接 listen 进去看。', flush=True)
+                        print('  下一步：先回列表 python scripts/chain.py list，'
+                              '再 --peek 一次；', flush=True)
+                        print('          或直接 listen 进去看。', flush=True)
                         print('RESULT=UNKNOWN', flush=True)
                         seen = 3
                     else:
@@ -709,8 +735,8 @@ def loop(chat, include_seen, interval, peek=False):
                             for ln in render_peek(tally).splitlines():
                                 print(ln, flush=True)
                             print('│', flush=True)
-                            print(f'│ 下一步  python scripts/listen.py read {hot[0][0]}',
-                                  flush=True)
+                            for ln in next_steps(hot[0][0]):
+                                print(ln, flush=True)
                             print('└' + '─' * 50, flush=True)
                             print('RESULT=WAKE n=%d' % len(hot), flush=True)
                             seen = 2

@@ -208,6 +208,7 @@ o_u 有未读却报安静 / 没基线空滚还报 OK
 | 建立基线（★ 第一次必做） | `python scripts/history.py --import --chat <会话名>` | 先跑过一次 hook |
 | 看已有基线 | `python scripts/history.py --status` | 无 |
 | 搜索会话 / 判断当前页面 | `python scripts/chain.py locate` | 设备 |
+| 回会话列表（状态可预测） | `python scripts/chain.py list` | 设备 |
 | 发消息 | `python scripts/send_v12.py <会话名> "<内容>"` | 设备 |
 | 批量发 | 见下面「批量发」 | 设备 |
 | 读会话 | `python scripts/listen.py read <会话名>` | 设备 |
@@ -691,10 +692,23 @@ adb reverse --list
 
 ```
 等 → watch.py 叫醒（只读本地文件，不碰手机）
-  → 醒来后进会话 dump 一次（拿全文）
+  → 先回列表：chain.py list（状态可预测，顺便恢复通知通道）
+  → 进会话 dump 一次（拿全文）
   → 判断 gap_level，需要就 catchup
   → 回话
   → 继续等
+```
+
+**为什么叫醒后先跑一次 `chain.py list`**（第六轮加的）：
+
+```
+叫醒时微信可能停在任何页面 —— 聊天页 / 公众号 / 通讯录 / 甚至不在微信。
+直接 listen 也不是不行（它内部会回列表），但先 list 有两个好处：
+
+  · 状态确定：后面失败时，你能分清是「页面问题」还是「会话名问题」
+  · 恢复通知通道：回列表 = 不在聊天页，那个会话的通知才不会被撤回
+
+成本约 0.5-1.5 秒（一次 dump），换来的是「每一步都可解释」。
 ```
 
 `watch.py` 就是前面那个「叫醒器」，它把「挂着等」变成了可执行的东西：

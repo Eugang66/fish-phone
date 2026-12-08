@@ -296,3 +296,14 @@ if __name__ == '__main__':
         print('=== 回到会话列表 ===')
         ok = goto_list()
         print(' 结果:', '成功' if ok else '失败')
+
+        # ★ 失败要能被机器发现（第六轮加的）★
+        #
+        # 原来失败也只是打印「失败」，退出码仍然是 0 —— 标准的「看起来成功」。
+        # 而 list 现在被用作「叫醒后的第一步」，如果它悄悄失败了，
+        # 后面的 listen 会对着一个不可预测的页面乱试，
+        # 报出来的错又是「会话名不对 / 不在前台」，指向完全错误的方向。
+        #
+        # 所以：打出 RESULT，失败就给非零退出码。
+        print('RESULT=OK' if ok else 'RESULT=FAIL reason=cannot_reach_list')
+        sys.exit(0 if ok else 1)
