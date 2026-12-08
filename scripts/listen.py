@@ -138,13 +138,48 @@ def read_visible(xml=None):
 
 
 def enter_chat(name):
-    """从列表进指定会话。"""
-    if V.classify(V.dump()) != 'wechat_list':
-        V.goto_list(verbose=False)
+    """从列表进指定会话。
 
+    ★ 守卫和判断必须用同一次 dump（第六轮 OPT-01，3/3 稳定复现）★
+
+    原来的写法是两次独立的 dump：
+
+        if V.classify(V.dump()) != 'wechat_list':   # 守卫：要不要兜底
+            V.goto_list(...)
+        xml = V.dump()                              # 判断：能不能用
+        if V.classify(xml) != 'wechat_list':
+            return False
+
+    第六轮实测：通知把微信唤起来、正从列表页往公众号页切的时候，
+    第 1 次 dump 拍到**旧画面**（wechat_list）→ 守卫认为「已经在列表，
+    不用回列表」→ 跳过兜底；第 2 次 dump 拍到**新画面**（wechat_other）
+    → 判定失败 → 报「进不去会话」。两次 dump 只差约 80ms，页面已经换了。
+
+    后果特别坏：报错说「微信不在前台 / 会话名不对 / 需要往下翻」，
+    而真实情况是微信确实在前台、只是停在公众号页、正在切页。
+    **报错指向完全错误的方向，比直接崩溃更费时间。**
+
+    修法（测试者建议的最小改动）：只 dump 一次，守卫看到什么就用什么。
+    两次 dump 之间的页面变化是竞态的唯一来源，合并之后这个窗口就不存在了。
+    顺带把 goto_list 的返回值用起来 —— 它本来就返回 xml，
+    原来那次 dump 是白花的。
+
+    这对应本项目反复记录的那条纪律：
+    **不要用「一个会变的量」去判断「一个不该变的性质」。**
+    （对照 inner/案例/被证伪的假设.md 里 BUG-01 的教训：
+      「只校验 cur 的 y，不校验 prev」—— 同一个病。）
+    """
     xml = V.dump()
     if V.classify(xml) != 'wechat_list':
-        return False
+        # goto_list 自己返回 xml，别再 dump 第二次
+        try:
+            xml = V.goto_list(verbose=False)
+        except Exception:
+            xml = V.dump()
+        if not xml or V.classify(xml) != 'wechat_list':
+            # 真的回不去才放弃。这里把「为什么回不去」说清楚，
+            # 免得调用方照着「会话名不对」的方向白查。
+            return False
 
     rows = V.parse_list(xml)
     row = next((r for r in rows if r['name'] == name), None)
@@ -473,6 +508,38 @@ def catchup(name, stop_at=None, max_rounds=8, verbose=True, forward=None):
 
     # 要等的锚点集合：只用调用方给的。没给就纯滚次数。
     anchors = set(stop_at or [])
+
+    # ★ 没有基线就别滚了（第六轮 BUG-05）★
+    #
+    # 第六轮实测：临时移走 .listen_state.json 后跑 catchup，
+    # 脚本在正文里明确打了「没有基线……不要再空滚」，
+    # 然后**还是滚了 4 次**（4.6 秒、多次 dump），最后报 RESULT=OK。
+    #
+    # 「既然必然接不上，就没必要真去滚」—— 这句话原来只写在注释里。
+    # 现在把它变成行为：没有 prev 且调用方也没给锚点时，直接结束。
+    #
+    # 为什么保留「有锚点」的例外：
+    #   如果给了 --stop-at，虽然没基线，但至少可以试着找那条消息的原文
+    #   （有些调用方只想要那一条的可见文本，不关心接不接得上）。
+    #   这种情况下滚是有意义的，不拦。
+    if not prev and not anchors:
+        if verbose:
+            print(f'❌ 没有基线，catchup 无法工作')
+            print()
+            print('   原因：catchup 是「从上次读到的地方往回找」，')
+            print('         状态里没有这个会话 = 没有起点，滚多少次都接不上。')
+            print()
+            print('   正确动作（二选一）：')
+            print(f'     A. 建基线（推荐，一次就够）：')
+            print(f'          python scripts/wechat_read/hook_final.py {name}')
+            print(f'          python scripts/history.py --import --chat {name}')
+            print()
+            print('     B. 只是想要某条消息的原文 → 给锚点，允许没基线：')
+            print(f'          python scripts/listen.py catchup {name} --stop-at "那句话"')
+            print()
+            print('   （这次没有滚任何一轮 —— 空滚只是浪费时间，还会打乱屏幕。）')
+        return {'chat': name, 'error': '没有基线（先建基线，或给 --stop-at）',
+                'caught': 0, 'rounds': 0, 'connected': False, 'messages': []}
 
     # ★ 方向判定（第四轮测试发现的 bug，见假设 30）★
     #
@@ -865,7 +932,20 @@ def main():
         r = catchup(name, stop_at=stop_at or None, max_rounds=max_rounds,
                     forward=forward)
         if 'error' in r:
-            return 2
+            # ★ 错误也要有 RESULT（第六轮 BUG-05 的配套）★
+            #
+            # 原来这里只有一句 `return 2` —— 机器那边什么结论都拿不到，
+            # 只能看退出码猜原因。而「进不去会话」和「没有基线」
+            # 都需要 2 种完全不同的处理动作，光一个 2 区分不出来。
+            err = r.get('error') or ''
+            print()
+            if '没有基线' in err:
+                print('RESULT=NO_BASELINE caught=0')
+                print('# 没有起点，滚多少次都接不上 —— 这不是「滚得不够」。')
+            else:
+                print('RESULT=FAIL reason=cannot_enter_catchup')
+                print(f'REASON_TEXT={err}')
+            return 1
 
         # ---- 机器可读的结论 + 下一步 ----
         #
@@ -878,7 +958,20 @@ def main():
             print('NEXT=none')
             print('# 已经接到上次读到的位置，不用再补了。')
         else:
-            print(f'RESULT=OK caught={r.get("caught", 0)} connected=false')
+            # ★ connected=false 不是 OK（第六轮 BUG-05）★
+            #
+            # 第六轮实测：没有基线时 catchup 空滚 4 次（4.6 秒、多次 dump），
+            # 最后给的是 `RESULT=OK caught=16 connected=false` + exit 0。
+            #
+            # 问题在于：AGENTS.md 教 AI「先看退出码，再看 RESULT=」。
+            # 这里两者都在说「成功」，只有中文正文在说「你走错路了」——
+            # 而正文恰恰是文档建议「不要靠它判断」的那一层。
+            # connected=false 被塞在 RESULT=OK 后面，解析器很容易丢掉。
+            #
+            # 所以：**没接上就不许叫 OK。** 换成一个机器读得懂的独立值，
+            # 并给出非零退出码，让「滚了但没接到」成为一个能被发现的事件。
+            print(f'RESULT=NOT_CONNECTED caught={r.get("caught", 0)} connected=false')
+            print('# 注意：上面不是 OK。滚了，但**没有接上上次读到的位置**。')
             if r.get('forward'):
                 # 正向模式不滚动，加大 --max-rounds 没有任何用。
                 # 这时候「没接到锚点」的真实含义是「它已经被顶出一屏以上」。
@@ -896,6 +989,9 @@ def main():
                 print('#   ① 加大 --max-rounds 再滚一次（还要 1.2 秒/轮）')
                 print('#   ② 缺口太大就上 Frida 读数据库（代价 90 秒 + 重启微信）')
                 print('#      python scripts/wechat_read/hook_final.py <会话名>')
+            # 没接上 → 退出码 1（「确定没达到目的」那一档）。
+            # 和 send_v12 的语义保持一致：非 0 = 调用方该处理点什么。
+            return 1
         return 0
 
     # 旧用法兜底：listen.py 群聊A

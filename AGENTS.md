@@ -174,14 +174,28 @@ python scripts/history.py --status
 
 ```powershell
 python tests/test_overlap.py     # 21 个用例，必须 21/21
+python tests/test_guards.py      # 10 个用例，必须 10/10（「看起来成功」的防线）
 python tests/check_docs.py       # 文档和代码是否同步
 python tests/check_manifest.py   # 工具清单是否被改动
 ```
 
-三个全绿再开工。**任何一个红，说明你手上的东西和文档不一致，先修它。**
+四个全绿再开工。**任何一个红，说明你手上的东西和文档不一致，先修它。**
 
 `test_overlap.py` 的用例全部来自真实踩坑，不是构造的。失败通常意味着
 有人改了 `overlap.py` 的合并逻辑 —— 那是最容易改出 8 倍膨胀的地方。
+
+`test_guards.py` 是第六轮加的，专测**「不报错的错」**：
+
+```
+空串发送报成功 / --dry 和真发输出一样 /
+o_u 有未读却报安静 / 没基线空滚还报 OK
+
+这些坑异常抓不到，真机跑也未必发现 —— 只能靠断言。
+```
+
+为什么单独立一个文件：上一轮修了 `loop()` 却漏了 `one_shot()`，
+同一类 bug 在同一个提交里一错一对。**判据类的东西必须用用例钉死，
+否则每次修都只修一半。**
 
 ---
 
@@ -273,6 +287,35 @@ REASON_TEXT=会话不存在
 | `input_failed` | 文字没输进去 | 输入法不是 ADBKeyboard |
 | `bad_chars` | 文本含半角 `<> & "` | 换全角，或确认能接受乱码 |
 | `not_verified` | 走了流程但没确认发出 | **最危险，可能是假成功** |
+| `empty_content` | 内容是空串 | 调用方的 bug，检查变量取到值没有 |
+
+**★ `--dry` 打的是 `RESULT=DRY`，不是 OK ★**（第六轮加的）
+
+```
+RESULT=DRY     走完了流程但**没点发送** → 消息没有发出去
+```
+
+以前 dry 和真发的输出**逐字节一样**，都是 `RESULT=OK`。
+于是 AI 常犯两种错：以为消息真发出去了，或者把它当成「已经通知过对方」。
+
+**看到 `DRY` 的正确理解**：环境通、流程对、**但什么都没发**。
+
+---
+
+**`listen.py` 的 `RESULT`**（和 `send_v12.py` 的不是同一套）：
+
+| RESULT | 含义 | 你该做什么 |
+|---|---|---|
+| `OK` | 读到了 / 补上了 | 继续 |
+| `OK gap=real` | 读到真断层 | 按 `NEXT=` 补 |
+| `NOT_CONNECTED` | **catchup 滚了但没接上** | 不是成功。看 `NEXT=` |
+| `NO_BASELINE` | **没有基线，滚了也没用** | 先建基线（第六轮：以前直接空滚还报 OK） |
+| `FAIL reason=...` | 进不去会话等 | 看 `REASON_TEXT=` |
+
+```
+RESULT=NOT_CONNECTED 和 RESULT=NO_BASELINE 都是**非零退出码**。
+它们是诚实边界的一部分：滚了没接上，就不叫成功。
+```
 
 **解析 `RESULT=` 比解析退出码准，也比 match 中文提示稳。**
 中文提示改一个字就失效，`reason` 的取值是契约，不会随便改。
@@ -591,35 +634,48 @@ LAN IP 会因为 DHCP 变化、防火墙、AP 隔离随时失效
 adb reverse 只要 USB 连着就永远通，而且不受网络环境影响
 ```
 
-**★ reverse 什么时候会丢（实测清楚，别记错）★**
+**★ reverse 什么时候会丢（两种环境，两种结果 —— 别只看一种）★**
 
-第四轮测试记录说「adb reverse 不跨工具调用存活」——**这个说法不准确**。
-实测（2026-12-07）：
+这个结论**取决于 adb server 会不会被回收**，所以必须分环境说：
 
 ```
-同一台机器上连续三次独立工具调用 → reverse --list 三次都还在 ✅
-adb kill-server 之后再查        → 空了 ❌
-重新 adb reverse ...            → 又在了 ✅
+环境 A：普通桌面 / 自己开的终端
+  同一台机器上连续三次独立工具调用 → reverse 三次都还在 ✅
+  （2026-12-07 实测）
+  adb kill-server 之后 → 空了 ❌
+  重新 adb reverse ... → 又在了 ✅
+
+环境 B：DSH 沙箱 / CI / 容器这类「每次调用一个新进程」的环境
+  每次工具调用结束时 adb daemon 被回收 → reverse 跟着没了 ❌
+  （第六轮实测：调用 1 设好了，调用 2 的 --list 是空的，
+    stderr 里明确写着 `* daemon not running; starting now at tcp:5037`）
+  所以在这种环境里，**reverse 必须和消费者在同一次调用里做**
 ```
 
-所以准确的说法是：
+**为什么会有两种结果**：
 
 ```
 reverse 是 adb **server 侧**的状态
   → server 活着，就一直有效，跨多少次工具调用都行
-  → server 重启（kill-server / 换了 adb 版本 / 机器重启）就没了
+  → server 被回收 / 重启（kill-server、换 adb 版本、沙箱回收进程）就没了
 ```
 
-**挂机前先确认它还在**：
+**所以你不需要记「哪种说法对」—— 用这条命令问当前环境**：
 
 ```powershell
 adb reverse --list
-# 应该有: UsbFfs tcp:18790 tcp:18790
-# 空的 = 映射丢了，重新做一次
+# 打出: UsbFfs tcp:18790 tcp:18790  → 现在有，可以用 ✅
+# 打出空                          → 现在没有，要补：
+#                                    adb reverse tcp:18790 tcp:18790
 ```
 
-**`scripts/notify/start-server.bat` 现在会自动做这一步**，
+**关键不是「设一次就永久有效」，而是「用之前查一下」。**
+`check_env.py` 已经把这个检查内置了（通知服务在跑时会查 reverse），
+所以正常流程里不用你手动记。
+
+**`scripts/notify/start-server.bat` 会自动做这一步**，
 并明确打印成功还是失败 —— 失败时会告诉你怎么补。
+在环境 B 里，它是每次起服务时补一次，正好对。
 
 ### 通知通道的限制
 
@@ -887,6 +943,7 @@ python scripts/send_v12.py 会话名 "内容"
 ```powershell
 python scripts/check_env.py        # 环境对不对
 python tests/test_overlap.py       # 合并逻辑对不对（21 个用例）
+python tests/test_guards.py        # 「看起来成功」的防线（10 个用例）
 python tests/check_manifest.py     # 工具有没有被动过
 ```
 

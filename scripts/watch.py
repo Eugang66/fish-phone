@@ -535,8 +535,42 @@ def emit(items, json_mode=False, status='ok', peek=None):
             print('RESULT=IDLE', flush=True)
             print('  （这次只检查了通知通道，没有查 o_u 未读数。'
                   '要确认「真的没人找我」，加 --peek。）', flush=True)
-        else:
-            print('RESULT=IDLE', flush=True)
+        elif peek is not None:
+            # ★ 有 peek 结果时，要看 peek 里有没有未读（第六轮 BUG-03）★
+            #
+            # 第六轮的坑：这里原来是 `else: print('RESULT=IDLE')` ——
+            # 只要「没通知 + 有 peek」就一律 IDLE，**不管 peek 里有没有未读**。
+            # 于是同一时刻同一份数据，屏幕上印着
+            #     ｜ o_u    列表上有未读:
+            #     ｜          联系人B  2 条
+            # 结论却是 RESULT=IDLE（确认安静）。**打印和结论脱钩了。**
+            #
+            # 而 loop() 里对比的那半边（我第五轮修的）是对的，会报
+            # RESULT=WAKE n=1 —— 同一份数据，两种模式给出相反结论。
+            #
+            # 这是同类问题第三次复发，位置越来越靠后：
+            #   第四轮：IDLE 和 UNKNOWN 混在一起（emit 拆开了三态）
+            #   第五轮：loop() 里 (tally or []) 把 None 压成 []（修了）
+            #   第六轮：one_shot 走的这条 else 只看「有没有 peek」，不看内容（这次修）
+            # 教训：**凡是「打印了什么」和「结论是什么」分开算的地方，就会脱钩。**
+            # 所以这里的判据必须直接来自 peek 的内容，不能只看 peek 存不存在。
+            hot = [(n, v) for n, v in peek if v]
+            if hot:
+                print(f'RESULT=WAKE n={len(hot)}', flush=True)
+                print(f'  来源：o_u 未读角标（通知没响 —— 这本身就是异常）', flush=True)
+                print('  通知通道和 o_u 不一致时，先信 o_u：它只在你没进去读过时才有数，',
+                      flush=True)
+                print('  而通知可能被你正开着的会话撤回了。', flush=True)
+                print('  下一步：python scripts/listen.py read '
+                      f'{hot[0][0]}', flush=True)
+            else:
+                # o_u 全部是 0/None → 这才是真的「确认安静」。
+                # 注意 None（读不到角标）不算「没有未读」，但在这里
+                # 整个列表都扫过了，个别会话读不到角标不影响整体结论；
+                # 真正的「读不到」是 tally is None，上面已在 render_peek 里说了。
+                print('RESULT=IDLE', flush=True)
+                print('  通知没有，列表上的未读角标也没有 —— 两条通道都说安静。',
+                      flush=True)
         return True
     except (BrokenPipeError, OSError) as exc:
         # 输出管道断了（调用方挂了）。**不提交游标** —— 下次还会再叫醒，

@@ -518,6 +518,29 @@ def send(target, msg, dry=False, verbose=True, go_home=True, return_info=False,
                     'before_count': 0, 'after_count': 0, 'gap': False}
         return False
 
+    # ★ 空内容直接拒绝（第六轮 BUG-01，踩在项目铁律上）★
+    #
+    # 第六轮实测：send('文件传输助手', '') 连着 3 次全部报「✅ 已发送」，
+    # 而会话里什么都没有 —— 标准的假成功。
+    #
+    # 根因在成功判据里：`msg in t`，当 msg 是空串时 `'' in t` **恒为 True**，
+    # 于是屏幕上每一条旧消息都算「我刚发的那条」→ in_msg 非空 → 判成功。
+    # 整条链上没有一处拦住空串：check_input('') 的 bad 列表是空的，
+    # 框是空的又让「框里还留着这句话」这个反向判据也不成立。
+    #
+    # 为什么在入口拒绝（而不是只加固判据）：
+    #   · 微信本身也发不出空消息，这类调用必然是调用方 bug，没有「部分成功」的余地
+    #   · 入口拒绝是**正面阻断**：不管后面判据怎么演化，空串进不来
+    #   · 判据那边也顺手加固了（in_msg 要求 msg 非空），两层都在
+    #
+    # 注意这个坑只在**库接口**上暴露：命令行传空串时 PowerShell 会把参数丢掉，
+    # 变成「用法错」退出 1。而文档推荐的正是库接口用法 —— 所以危险性更高。
+    if not (msg or '').strip():
+        log('  ❌ 空内容：微信发不出去，也没法验证')
+        log('     这通常是调用方的 bug（变量没取到值 / 拼接出错）。')
+        log('     如果确实想测流程，用 --dry 并给一个真文本。')
+        return fail('空内容')
+
     # 发送前先查特殊字符：微信会静默改写，宁可报错也别让对方看到乱码
     if not force:
         chk = check_input(msg)
@@ -579,7 +602,34 @@ def send(target, msg, dry=False, verbose=True, go_home=True, return_info=False,
     xml, _ = wait_for(lambda x: msg in box_text(x), timeout=2.0, wait_first=0.15)
     box = box_text(xml)
     if msg not in box:
+        # ★ 区分「没输进去」和「输进去了但被改写」（第六轮 BUG-04）★
+        #
+        # 第六轮实测：send(..., 'force验证 a < b', force=True) 报
+        # `RESULT=FAIL reason=input_failed`，日志里却明明印着
+        #   输入框里是 'force验证 a &lt; b'
+        # —— 文字**进去了**，只是微信把 '<' 转义成了 '&lt;'。
+        #
+        # 但 AGENTS.md 的 reason 契约表写着：
+        #   input_failed = 文字没输进去 → 你该做的：查输入法是不是 ADBKeyboard
+        # 于是排查者会去查输入法、重装 ADBKeyboard、怀疑连接 ——
+        # 而输入法完全正常，真正的原因是被微信改写了。
+        # **报错指向错误方向，比直接崩溃更费时间。**
+        #
+        # 判据很简单：框里有内容、但那内容不是我们给的 → 是被改写，不是没输入。
+        # 这和本项目其他地方的纪律一致：**用正面证据区分两种情况**，
+        # 不要把所有「不等于期望」都归成一个原因。
+        #
+        # 顺带记一个对将来有用的发现（第六轮实测确认）：
+        #   转义发生在**输入阶段**（commitText 进输入框那一刻），不是发送阶段。
+        #   因为第 3 步的输入校验就已经看到 '&lt;' 了，还没点发送。
+        if box and box != clean(msg):
+            log('  ❌ 输入被改写: 期望 %r，实际 %r' % (msg, box))
+            log('     这不是输入法的问题 —— 文字确实进去了，被微信转义了。')
+            log('     半角 < > & " 会被微信静默改写；要发原样字符请用全角。')
+            return fail('输入被改写')
         log('  ❌ 输入失败: %r' % box)
+        log('     输入框是空的 —— 这才是输入法的问题。')
+        log('     检查: adb shell ime list -s 里应该有 com.android.adbkeyboard')
         return fail('输入失败')
     log('  ✓ 输入: %r' % box)
 
@@ -616,7 +666,14 @@ def send(target, msg, dry=False, verbose=True, go_home=True, return_info=False,
     info = chat_info(xml)
     box_now = box_text(xml)
     itop = (info['input_top'] or 2248 * 7 // 8) - 40
-    in_msg = [(y, t) for y, t in info['msgs'] if msg in t and y < itop]
+    # ★ msg 必须非空（第六轮 BUG-01 加固）★
+    #
+    # 入口已经拒绝了空串，这里再挡一次是**纵深防御**：
+    # `msg in t` 在 msg == '' 时恒为 True，是典型的「恒真判据」。
+    # 将来如果有人绕过入口直接调内部函数、或者 msg 被前面的逻辑清空，
+    # 这一层仍然不会把它判成成功。判据自己必须站得住，不能只靠上游。
+    in_msg = [(y, t) for y, t in info['msgs']
+              if msg and msg in t and y < itop]
 
     log('  输入框: %r' % box_now)
     log('  消息区命中: %d' % len(in_msg))
@@ -820,7 +877,22 @@ if __name__ == '__main__':
     #
     # 格式固定为：
     #   RESULT=OK
+    #   RESULT=DRY            走完了流程但**没点发送**（第六轮 BUG-02 新增）
     #   RESULT=FAIL reason=<稳定的英文标记> missing=<n>
+    #
+    # ★ 为什么 DRY 必须单独一个值（第六轮 BUG-02）★
+    #
+    # 第六轮实测：--dry 和真发的输出**逐字节同构**，都是 RESULT=OK。
+    # 而 AGENTS.md 明说「解析 RESULT= 比解析中文提示稳」，于是：
+    #   · AI 跑 dry 验证流程 → 看到 OK → 以为消息真发出去了
+    #   · 或者把它当成「已经通知过对方」
+    # 两种误判都会发生，而且没人能从输出上看出来。
+    #
+    # 为什么不写成 RESULT=OK dry=1：
+    #   附加字段很容易在被 `RESULT.startswith('OK')` 之类的解析里
+    #   归成「成功」—— 而 dry 的本质是「**没有发**」。
+    #   让它是独立的值，解析器必须显式处理，漏掉就会走到「不是 OK」那一支，
+    #   最坏的结果是「没确认」，而不是「假成功」。
     #
     # reason 的取值（这就是契约，改这里要同步 AGENTS.md）：
     #   no_such_chat        会话名不存在（多半是名字没换成真的）
@@ -831,7 +903,17 @@ if __name__ == '__main__':
     #   input_failed        文字没输进去
     #   bad_chars           文本含会被微信转义的半角字符
     #   not_verified        走了流程但没确认发出（最危险，可能是假成功）
+    #   empty_content       内容为空（第六轮 BUG-01）
     print()
+
+    if r.get('dry'):
+        # dry 走完了流程（回列表 → 进会话 → 输入 → 校验），只是**没点发送**。
+        # 所以它证明的是「流程通」，不是「消息到了」。
+        print('RESULT=DRY')
+        print('# 走完了流程但没点发送 —— 消息**没有**发出去。')
+        print('# 这一步验证的是「环境能跑通」，不是「对方收到了」。')
+        print('# 要真发：去掉 --dry 重跑一次')
+        sys.exit(0)
 
     if ok:
         print(f'RESULT=OK missing={len(r.get("missing") or [])}')
@@ -873,8 +955,10 @@ if __name__ == '__main__':
             ('点不到会话', 'cannot_click'),
             ('进不去会话', 'cannot_enter'),
             ('没有输入框', 'no_input_box'),
+            ('输入被改写', 'bad_chars'),      # 第六轮 BUG-04：转义 ≠ 输入法问题
             ('输入失败', 'input_failed'),
             ('特殊字符', 'bad_chars'),
+            ('空内容', 'empty_content'),      # 第六轮 BUG-01
         ]
         reason = 'not_verified'
         for zh, en in REASONS:

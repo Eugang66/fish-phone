@@ -97,11 +97,25 @@ def check_uiautomator2():
     c = Check('uiautomator2')
     try:
         import uiautomator2  # noqa: F401
-        ver = getattr(uiautomator2, '__version__', '?')
-        return c.ok(f'已安装 {ver}')
     except ImportError:
         return c.block('未安装',
                        'python -m pip install uiautomator2')
+
+    # ★ 别用 __version__（第六轮 BUG-07）★
+    #
+    # uiautomator2 3.9.0 没有 __version__ 这个属性（实测 AttributeError），
+    # 于是 `getattr(..., '?')` 把自检输出打成了「已安装 ?」。
+    # 自检输出是「权威信息源」—— 打印 ? 会让人以为没装上，
+    # 然后去重装一个本来就装好的包。
+    #
+    # 正确来源是 importlib.metadata 里的分发版本（它看的是装了什么包，
+    # 而不是模块里碰巧有没有那个属性）。拿不到才退回 '?'。
+    try:
+        from importlib.metadata import version as _dist_version
+        ver = _dist_version('uiautomator2')
+        return c.ok(f'已安装 {ver}')
+    except Exception:  # noqa: BLE001
+        return c.ok('已安装（版本号读不到）')
 
 
 def check_frida():
