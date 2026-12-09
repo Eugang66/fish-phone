@@ -218,17 +218,26 @@ def check_serial():
 def _resolve_adb():
     """找出 adb 的路径，找不到返回 None。
 
-    和 scripts/*.py 里的 _find_adb() 同一套三级查找，
-    保证「自检说没找到」和「脚本真的找不到」是一回事。
+    ★ 这里和 fish_env.cmd / fish_env.ps1 必须用同一套候选列表 ★
+
+    原来三处各写各的：fish_env 里有 `.noir` 那条、这里没有 ——
+    结果「自检说没找到」但「脚本其实能找到」，两边的结论对不上。
+    第八轮就撞到过这个问题（自检全绿但真机跑不了）。
+
+    同理，列表里绝不能出现写死的用户目录
+    （C:\\Users\\<某人>\\...）—— 那是别人的机器。
+    用 os.path.expanduser 展开 %USERPROFILE% 才是可移植的写法。
     """
     env = os.environ.get('FISH_PHONE_ADB')
     if env and os.path.isfile(env):
         return env
 
     candidates = [
+        r'C:\platform-tools\adb.exe',
         os.path.expanduser(
             '~/AppData/Local/Android/Sdk/platform-tools/adb.exe'),
-        r'C:\platform-tools\adb.exe',
+        os.path.expanduser('~/platform-tools/adb.exe'),
+        os.path.expanduser('~/.noir/tools/platform-tools/adb.exe'),
         '/usr/bin/adb',
         '/usr/local/bin/adb',
     ]
@@ -304,8 +313,17 @@ def check_device():
                            'unauthorized → 手机上点允许；offline → adb kill-server')
         return c.ok(serial)
 
-    return c.warn(f'检测到 {devices[0][0]}，但没配 FISH_PHONE_SERIAL',
-                  f'$env:FISH_PHONE_SERIAL = "{devices[0][0]}"')
+    # 没配序列号：能自动补就自动补（只连了一台的情况）
+    if len(devices) == 1:
+        return c.ok(
+            f'{devices[0][0]}（自动识别，只连了一台）',
+            f'想固定用这台：$env:FISH_PHONE_SERIAL = "{devices[0][0]}"')
+
+    # 多台 —— 不能替人挑，必须让人选
+    names = ', '.join(d[0] for d in devices)
+    return c.warn(
+        f'检测到 {len(devices)} 台设备，没配 FISH_PHONE_SERIAL',
+        f'挑一台：$env:FISH_PHONE_SERIAL = "<{names}> 里的某一个>"')
 
 
 def _device_ready():
@@ -531,4 +549,42 @@ def main():
 
 
 if __name__ == '__main__':
+    # ★ --print-serial：只输出探测到的序列号，供别的脚本取用 ★
+    #
+    # 为什么需要它：cmd 那边解析 adb devices 很不可靠（见 fish_env.cmd
+    # 里的说明），所以序列号的探测放在 Python 这边 —— 这里能可靠地
+    # 解析设备列表。
+    #
+    # 用法（其他脚本或 shell 里取序列号）：
+    #     for /f "tokens=2" %%s in ('python scripts/check_env.py --print-serial') do set FISH_PHONE_SERIAL=%%s
+    #
+    # 输出规则（和 check_device 一致）：
+    #   只有一台设备 → 打印它的序列号，退出码 0
+    #   多台设备    → 打印全部（每行一个），退出码 1（调用方自己挑）
+    #   没有设备    → 什么都不打印，退出码 1
+    if '--print-serial' in sys.argv:
+        adb = _resolve_adb()
+        if not adb:
+            sys.exit(1)
+        # ★ 故意不走 _adb() ★
+        # _adb() 会先跑 `adb start-server`（最多等 20 秒）。但探测设备
+        # 列表根本不需要先起 server —— `adb devices` 自己会起。
+        # 多这一次 start-server，会让「只是想知道序列号」这件事
+        # 变成一个 20 秒的等待。
+        try:
+            r = subprocess.run([adb, 'devices'], capture_output=True,
+                               timeout=15, encoding='utf-8',
+                               errors='replace')
+            out = r.stdout or ''
+        except (OSError, subprocess.SubprocessError):
+            sys.exit(1)
+        devs = []
+        for line in out.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == 'device':
+                devs.append(parts[0])
+        for d in devs:
+            print(d)
+        sys.exit(0 if len(devs) == 1 else 1)
+
     sys.exit(main())

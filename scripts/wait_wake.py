@@ -36,13 +36,13 @@ watch.py 的 loop 模式会一直打印 WAKE，但它永远不结束 —— 而 
 用法
 ════════════════════════════════════════════════════════════════════
 
-    python scripts\\wait_wake.py                   # 默认 30 分钟，5 秒一轮
-    python scripts\\wait_wake.py --timeout 3600    # 等一小时
-    python scripts\\wait_wake.py --chat 群聊A        # 只盯一个会话
-    python scripts\\wait_wake.py --no-commit        # 不推进游标，同一条会反复叫
+    python scripts/wait_wake.py                   # 默认 30 分钟，5 秒一轮
+    python scripts/wait_wake.py --timeout 3600    # 等一小时
+    python scripts/wait_wake.py --chat 群聊A        # 只盯一个会话
+    python scripts/wait_wake.py --no-commit        # 不推进游标，同一条会反复叫
 
     # ★ 强烈建议开 --peek（第八轮实测：不开会在通知盲区里哑火）★
-    python scripts\\wait_wake.py --peek
+    python scripts/wait_wake.py --peek
 
 ────────────────────────────────────────────────────────────────────
 为什么默认建议开 --peek
@@ -441,7 +441,10 @@ def main():
             print()
             print('下一步（由你决定，脚本不代做）：')
             for c in hot:
-                print(f'  python scripts\\listen.py read {c}')
+                # 用正斜杠：Windows 的 Python 和 cmd 都认，
+                # 而反斜杠在别的宿主里是转义符。这行是给人复制执行的，
+                # 复制过去跑不起来是最烦人的失败方式。
+                print(f'  python scripts/listen.py read {c}')
             print('  也可以只看不读：')
             print('  http://127.0.0.1:18790/read?limit=20')
             print()
@@ -502,7 +505,7 @@ def main():
                     print()
                     print('下一步（由你决定，脚本不代做）：')
                     for c, _ in hot:
-                        print(f'  python scripts\\listen.py read {c}')
+                        print(f'  python scripts/listen.py read {c}')
                     print()
                     # peek 通道没有 item 结构，落盘一行「谁有未读」也够 3h 计时
                     pseudo = [{'chat': n, 'newest': {'sender': '?', 'body': '（%d条未读）' % v, 'batched': v}} for n, v in hot]

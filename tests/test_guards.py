@@ -222,6 +222,56 @@ def test_no_hardcoded_user_path():
     assert not bad, '发现硬编码用户路径:\n' + '\n'.join(bad)
 
 
+def test_no_hardcoded_serial():
+    """不许把设备序列号写死。
+
+    序列号属于「某台机器上的某一部手机」。烤进包里，这个包对别人
+    就是坏的 —— 而且以后会静默操作到错误的设备。
+    第八轮抓到过同类问题（写死别人的 adb 绝对路径）。
+    """
+    import re
+    # adb serial 一般是 8-16 位十六进制，或 'IP:port'
+    pat = re.compile(r'(?i)(SERIAL\s*=\s*[\'"])([0-9a-f]{8,16})([\'"])')
+    bad = []
+    for name in ('fish_env.cmd', 'fish_env.ps1'):
+        p = ROOT / 'scripts' / name
+        if not p.exists():
+            continue
+        text = p.read_text('utf-8', errors='replace')
+        for m in pat.finditer(text):
+            bad.append(f'{name}: {m.group(0)}')
+    assert not bad, '发现写死的序列号:\n' + '\n'.join(bad)
+
+
+def test_notify_store_paths_agree():
+    """通知存储目录：服务端、watch、show 三处必须指向同一个地方。
+
+    第八轮抓到的隐蔽 bug：show.py 读 ~/.dsh/wechat-notify，
+    而服务端写 <仓库>/data/wechat-notify —— 根本不是同一个地方，
+    所以 show.py 一直报「目录不存在」，坏了很久没人发现。
+
+    「同一件事写了两遍」的错误，本项目已经犯过多次。
+    """
+    import re as _re
+
+    server = (ROOT / 'scripts' / 'notify' / 'wechat_notify_server.py')
+    watcher = ROOT / 'scripts' / 'watch.py'
+    shower = ROOT / 'scripts' / 'notify' / 'show.py'
+
+    for p in (server, watcher, shower):
+        text = p.read_text('utf-8', errors='replace')
+        assert 'WECHAT_NOTIFY_DIR' in text, (
+            f'{p.name} 没有用 WECHAT_NOTIFY_DIR —— 三处可能各写各的')
+        assert "data" in text and "wechat-notify" in text, (
+            f'{p.name} 的默认目录不是 data/wechat-notify')
+
+    # show.py 不能再出现 ~/.dsh 这种硬编码家目录
+    s = shower.read_text('utf-8', errors='replace')
+    assert not _re.search(r"Path\.home\(\)\s*/\s*'\.dsh'", s), (
+        'show.py 又写死了 ~/.dsh 路径')
+    assert 'wechat-notify' in s, 'show.py 没有指向 wechat-notify'
+
+
 # ---------------------------------------------------------------------------
 # 4. 没接上不许叫 OK（第六轮 BUG-05）
 # ---------------------------------------------------------------------------

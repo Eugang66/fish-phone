@@ -79,13 +79,29 @@ PowerShell 默认执行策略是 Restricted
 
 | 变量 | 作用 |
 |---|---|
-| `FISH_PHONE_SERIAL` | 设备序列号。改脚本顶部的默认值，或者先设好再调 |
-| `FISH_PHONE_ADB` | adb 路径，自动在常见位置找 |
+| `FISH_PHONE_ADB` | adb 路径，自动在常见位置找（含 `%USERPROFILE%` 下的可移植写法） |
+| `FISH_PHONE_PYTHON` | Python 路径，顺便加进 PATH |
 | `PYTHONIOENCODING=utf-8` | Windows 控制台默认 GBK，不设中文乱码、emoji 崩 |
 
 **它还顺手解决一个坑**：有些环境（比如 DSH 沙箱）里 `python` 不在 PATH 上，
 直接 `python scripts\xxx.py` 会报 `'python' is not recognized`。
 `fish_env.cmd` 会找到 Python 并加进 PATH。
+
+**★ 设备序列号不用手填 ★**
+
+```
+只连了一台设备 → check_env.py 自动识别
+连了多台        → check_env.py 会把候选列出来，让你选
+```
+
+**要固定某台**，在调用前设好：
+
+```powershell
+$env:FISH_PHONE_SERIAL = '你的序列号'
+```
+
+（这个自动识别是第八轮加的。之前序列号写死在 fish_env 里，
+换台机器整个包就是坏的 —— 现在仓库里没有任何写死的设备信息。）
 
 ### 第 2 步：跑环境自检（不碰手机）
 
@@ -174,7 +190,7 @@ python scripts/history.py --status
 
 ```powershell
 python tests/test_overlap.py     # 21 个用例，必须 21/21
-python tests/test_guards.py      # 14 个用例，必须 14/14（「看起来成功」的防线）
+python tests/test_guards.py      # 16 个用例，必须 16/16（「看起来成功」的防线）
 python tests/check_docs.py       # 文档和代码是否同步
 python tests/check_manifest.py   # 工具清单是否被改动
 ```
@@ -407,6 +423,22 @@ UI 树只能读到可视区，实测 4-9 条（条数浮动是因为每条消息
 ```
 
 `check_input()` 已经拦截。**不要用 `force=True` 绕过**，除非你确认对方能接受乱码。
+
+### ★ 别拿通知 body 当 catchup 锚点 ★
+
+```
+第八轮实测：联系人B连发两条，微信合并成一条通知。
+通知 body 给的是「在吗在吗，收到请回答」，
+但会话里的真实顺序是「在吗在吗，收到请回答」在前、「在吗在吗」在后。
+
+→ 合并通知里「后到的消息反而显示在前」。
+→ 拿通知 body 当 --stop-at 锚点，可能停在错误的位置。
+```
+
+**该用什么当锚点**：`send()` 返回的 `missing`（那是屏幕上真实的位置），
+或者 `listen.py read` 输出里的原话。
+
+**通知 body 只适合当「有人说过话」的线索，不适合当位置锚点。**
 
 ---
 
@@ -826,7 +858,25 @@ RESULT=NOLINK    根本没有数据源                 → 通知链路没通
 
 `skills/` 下有 6 份 SKILL.md，是**渐进加载的判断依据**，不是文档。
 
-### 如果你是 DSH
+**★ 但先读这一句 ★**
+
+```
+skills/ 是「出问题时的依据」，不是「用工具的说明书」。
+日常操作不需要读它们 —— 本文件第三节的表就是全部答案。
+```
+
+### 按需读，不要通读
+
+| 症状 | 读哪份 |
+|---|---|
+| 环境有问题（adb 连不上、root 被检测、通知收不到） | `01-phone-hardening` |
+| 静默失败（点了没反应、读到的文字是空的、进错页面） | `02-ui-automation` |
+| 发消息出错（返回 OK 但对方没收到、发给了公众号、连发丢消息） | `03-wechat-automation` |
+| 读消息出错（gap=real 补不上、条数不对劲、读后通知静默） | `04-wechat-listen` |
+| 要拿完整历史 | `05-wechat-history` |
+| 通知链路不通 | `06-wechat-notify` |
+
+### 如果你的宿主支持「技能挂载」
 
 **用脚本挂载，不要手工复制**：
 
@@ -862,7 +912,7 @@ Windows 上建普通 symlink 需要管理员权限或开发者模式
 **★ 改完 skill 要开新会话才生效。** skill 是会话启动时加载的，
 不是每次调用都读。当前会话里改 SKILL.md，当前会话不会变。
 
-**★ 挂载点可能不可写。** 如果 `.dsh\skills` 是只读的，
+**★ 挂载点可能不可写。** 如果挂载目录是只读的，
 `mount_skills.cmd` 会链接失败并自动退回复制模式。
 想确认能写：
 
@@ -881,16 +931,38 @@ wechat-history             Frida 读库
 wechat-notify              通知转发
 ```
 
-### 如果你不是 DSH
+### ★ 挂机用 wait_wake.py，不是 watch 的循环 ★
 
-按需读，不要一次全读进上下文：
+```
+watch.py 的循环会一直打印 WAKE，但它永远不结束。
+而 AI 只在「后台任务结束」时才会收到通知：
 
-1. 环境有问题 → `01-phone-hardening`
-2. 要操作新 App → `02-ui-automation`
-3. 发消息出错 → `03-wechat-automation`
-4. 读消息出错 / 漏读 → `04-wechat-listen`
-5. 要拿完整历史 → `05-wechat-history`
-6. 要做通知 → `06-wechat-notify`
+    消息来了 → watch 打印 WAKE → 任务还在跑 → AI 一无所知
+
+所以常驻循环对 AI 等于隐身。
+wait_wake.py 反过来：等到有新东西就打完报告立刻退出，
+用「进程结束」触发 AI 醒来。
+```
+
+```powershell
+# 挂机等门铃（★ 加 --peek，否则通知盲区会哑火）
+python scripts/wait_wake.py --peek
+```
+
+退出码就是契约：`0` 有动静 / `3` 超时（安静）/ `4` 链路断（**不知道**）/ `5` 门铃关闭。
+
+**★ 3 和 4 必须区别对待 ★**
+
+```
+3 = 确认安静（一个证据）→ 不必唤醒
+4 = 链路坏了（不知道）  → 这是故障，不是「没人找你」
+合并处理 = 把「链路坏了」当成「没人找你」—— 本项目最怕的那种错。
+```
+
+### ★ 想知道怎么给别的宿主做适配 ★
+
+看 [`inner/插件接口.md`](inner/插件接口.md) —— 那份文档说明：
+工具层和插件层怎么分、插件只需要知道哪三件事、以及怎么移植到别的 App。
 
 ---
 
@@ -927,8 +999,12 @@ $env:FISH_PHONE_SERIAL = '你的序列号'
 $env:FISH_PHONE_ADB = 'C:\platform-tools\adb.exe'
 ```
 
-**没有硬编码的设备信息。** 源码里任何 `C:\Users\...` 之类都是别人的历史残留，
-如果你看到，那是 bug，应该报告。
+**序列号不用手填**：`check_env.py` 会列出它找到的设备 ——
+只连了一台就自动识别，多台则列出候选让你选。
+
+**没有硬编码的设备信息。** 源码里任何 `C:\Users\...` 或写死的序列号，
+都是别人的历史残留 —— 如果你看到，那是 bug，应该报告。
+（第八轮就抓到过 fish_env 里写死了别人的 adb 路径和序列号。）
 
 ---
 
@@ -987,7 +1063,7 @@ python scripts/send_v12.py 会话名 "内容"
 ```powershell
 python scripts/check_env.py        # 环境对不对
 python tests/test_overlap.py       # 合并逻辑对不对（21 个用例）
-python tests/test_guards.py        # 「看起来成功」的防线（14 个用例）
+python tests/test_guards.py        # 「看起来成功」的防线（16 个用例）
 python tests/check_manifest.py     # 工具有没有被动过
 ```
 

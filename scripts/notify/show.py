@@ -7,13 +7,27 @@
 import glob
 import io
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding='utf-8')
 
-STORE = Path.home() / '.dsh' / 'wechat-notify'
+# ★ 存储目录必须和 wechat_notify_server.py 一致 ★
+#
+# 原来这里写的是 ~/.dsh/wechat-notify，而服务端写的是
+# <仓库>/data/wechat-notify —— **两者从来不是同一个地方**，
+# 所以这个脚本一直报「存储目录不存在」，根本看不到任何记录。
+# 它坏了很久没人发现，因为没人真的用过它。
+#
+# 这类「同一件事写了两遍」的错误，本项目已经犯过多次。
+# 所以现在统一从环境变量取，和服务端 watch.py 完全同一套规则：
+#   WECHAT_NOTIFY_DIR 有值 → 用它
+#   否则                  → <仓库根>/data/wechat-notify
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+STORE = Path(os.environ.get('WECHAT_NOTIFY_DIR')
+             or _REPO_ROOT / 'data' / 'wechat-notify')
 
 
 def load_all():
