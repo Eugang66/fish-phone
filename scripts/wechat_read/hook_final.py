@@ -79,7 +79,7 @@ def _ensure_adb_server():
         adb kill-server
         python -c "frida.get_usb_device(8)"   → InvalidArgumentError: device not found
         adb start-server
-        python -c "frida.get_usb_device(8)"   → OK 设备序列号
+        python -c "frida.get_usb_device(8)"   → OK <设备序列号>
 
     所以这里主动起一次。起不来也不报错 —— 让后面的 frida 调用
     去报它本来就会报的错，不要在这里造一个新错误。

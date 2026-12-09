@@ -27,6 +27,11 @@ wake.log
 # 通知转发的落盘目录（含真实聊天内容）
 data/
 
+# Frida 抓取的真实聊天内容（本地产物，永不提交）
+scripts/wechat_read/android_messages.json
+scripts/wechat_read/*.json
+!scripts/wechat_read/MANIFEST.txt
+
 # 真实聊天内容 —— 永不提交
 *导出*.txt
 *聊天记录*.txt
