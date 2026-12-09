@@ -31,6 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'scripts' / 'notify'))
 sys.stdout.reconfigure(encoding='utf-8')
 
 import send_v12
@@ -148,6 +149,77 @@ def test_peek_not_checked_says_so():
     assert 'RESULT=IDLE' in out
     assert '只检查了通知通道' in out, (
         f'没查 o_u 却没说清楚，读者会以为两条通道都查了:\n{out}')
+
+
+# ---------------------------------------------------------------------------
+# 5. 自检请求不许叫醒人（第八轮）
+# ---------------------------------------------------------------------------
+
+def test_probe_not_wake():
+    """自检请求必须被标成 probe，watch 才会跳过它。
+
+    第八轮实测：跑一次链路自检，监听立刻 WAKE 退出。
+    后果不只是「多醒一次」——它让人**不敢自检**，
+    而不敢自检的系统，出问题时你分不清「坏了」还是「没消息」。
+    """
+    import wechat_notify_server as S
+
+    for c in ({'chat': '链路自检', 'text': 'probe'},
+              {'chat': '群聊A', 'text': 'probe'},
+              {'chat': '群聊A', 'text': '联系人B: 自检'}):
+        r = S.to_record(dict(c))
+        assert r['source'].startswith('probe'), (
+            f'自检请求没被标记: {c} -> source={r["source"]}')
+
+
+def test_real_message_not_marked_probe():
+    """真人消息绝不能被误标成 probe —— 那等于静默丢消息。
+
+    判据放宽时最容易犯这个错：只要正文里有 'probe' 就标记，
+    于是「我在 probe 这个问题」永远不叫醒人。
+    **漏叫醒比多叫醒严重得多。**
+    """
+    import wechat_notify_server as S
+
+    for c in ({'chat': '群聊A', 'text': '联系人B: 在吗在吗'},
+              {'chat': '群聊A', 'text': '联系人B: 我在 probe 这个问题'},
+              {'chat': '群聊A', 'text': '联系人B: 这个是 test 环境'}):
+        r = S.to_record(dict(c))
+        assert not r['source'].startswith('probe'), (
+            f'真人消息被误标成自检: {c} -> source={r["source"]}')
+
+
+def test_probe_filtered_in_watch():
+    """watch 侧必须真的按 source 过滤，而不只是标记。
+
+    只在一端打标记、另一端不读，是典型的「改一半」。
+    """
+    src = (ROOT / 'scripts' / 'watch.py').read_text('utf-8')
+    assert "startswith('probe')" in src, (
+        'watch 没有按 probe 前缀过滤 —— 自检仍会叫醒人')
+
+
+# ---------------------------------------------------------------------------
+# 6. 环境脚本不许硬编码别人的路径（第八轮 BUG-01）
+# ---------------------------------------------------------------------------
+
+def test_no_hardcoded_user_path():
+    """fish_env 里不许出现 C:\\Users\\<某人的用户名> 这种路径。
+
+    AGENTS.md 自己写着「源码里任何 C:\\Users\\... 都是 bug，应该报告」，
+    然后 fish_env.cmd 和 .ps1 里就真的有两条。文档说对了，代码没跟上。
+    """
+    import re
+    bad = []
+    for name in ('fish_env.cmd', 'fish_env.ps1'):
+        p = ROOT / 'scripts' / name
+        if not p.exists():
+            continue
+        text = p.read_text('utf-8', errors='replace')
+        for line in text.splitlines():
+            if re.search(r'C:\\(Users|用户)\\[A-Za-z0-9_]+\\', line):
+                bad.append(f'{name}: {line.strip()[:70]}')
+    assert not bad, '发现硬编码用户路径:\n' + '\n'.join(bad)
 
 
 # ---------------------------------------------------------------------------

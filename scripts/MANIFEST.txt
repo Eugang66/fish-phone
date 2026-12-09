@@ -41,6 +41,7 @@ scripts/listen.py             ok        读可视区 + 判断 gap + 补拉
 scripts/overlap.py            ok        重叠检测与合并。纯函数，21 个用例
 scripts/history.py            ok        把完整历史灌成基线状态。解决「没锚点就补不了」
 scripts/watch.py              ok        等：tail 本地通知文件，带基线上下文叫醒。不碰手机
+scripts/wait_wake.py          ok        门铃：等到有新消息就**退出**，用退出码触发 AI 醒来
 
 # --- 读完整历史（要重启微信，约 90 秒）------------------------------------
 

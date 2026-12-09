@@ -22,8 +22,8 @@ if "%FISH_PHONE_ADB%"=="" (
         set "FISH_PHONE_ADB=C:\platform-tools\adb.exe"
     ) else if exist "%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe" (
         set "FISH_PHONE_ADB=%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe"
-    ) else if exist "C:\Users\用户X\.noir\tools\platform-tools\adb.exe" (
-        set "FISH_PHONE_ADB=C:\Users\用户X\.noir\tools\platform-tools\adb.exe"
+    ) else if exist "%USERPROFILE%\platform-tools\adb.exe" (
+        set "FISH_PHONE_ADB=%USERPROFILE%\platform-tools\adb.exe"
     ) else (
         set "FISH_PHONE_ADB=adb"
     )

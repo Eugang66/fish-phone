@@ -324,6 +324,28 @@ def collect(chat_filter=None, include_seen=False, reset=False):
                 pending[chat] = int(recs[-1].get('receivedAt') or 0)
             continue
 
+        # ★ 自检 / 探测请求不许叫醒人（第八轮）★
+        #
+        # 第八轮实测：为了确认服务活着，跑了一次
+        #   Invoke-WebRequest POST / '{"chat":"链路自检","text":"probe"}'
+        # 结果 wait_wake 立刻 WAKE 退出，把自检当成了新消息。
+        #
+        # 这不是使用者的错 —— **任何链路自检都会干这件事**，
+        # 于是「我想确认它好不好」本身变成了「吵醒自己一次」。
+        # 时间一长，人会因为怕吵而不敢自检；而不敢自检的系统，
+        # 出问题时你也不知道它是坏了还是没消息。
+        #
+        # 判据用 rec['source']：服务端一直有写这个字段（默认 'smsforwarder'），
+        # 只是从前没人读它。现在约定：
+        #   source 以 'probe' 开头 → 这是自检，只归档，不叫醒
+        #
+        # 为什么在 watch 侧过滤而不是服务端丢弃：
+        #   · 归档留下来，事后能查「当时确实发过一次自检」
+        #   · 服务端保持「照单全收」，不改它的语义
+        #   · 过滤规则放在「谁被叫醒」这一侧，才符合直觉
+        fresh = [r for r in fresh
+                 if not str(r.get('source') or '').startswith('probe')]
+
         if not fresh:
             continue
 

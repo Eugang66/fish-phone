@@ -27,7 +27,7 @@ if (-not $env:FISH_PHONE_ADB) {
     $candidates = @(
         'C:\platform-tools\adb.exe',
         "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe",
-        'C:\Users\用户X\.noir\tools\platform-tools\adb.exe'
+        "$env:USERPROFILE\platform-tools\adb.exe"
     )
     foreach ($c in $candidates) {
         if (Test-Path $c) {

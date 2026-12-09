@@ -174,7 +174,7 @@ python scripts/history.py --status
 
 ```powershell
 python tests/test_overlap.py     # 21 个用例，必须 21/21
-python tests/test_guards.py      # 10 个用例，必须 10/10（「看起来成功」的防线）
+python tests/test_guards.py      # 14 个用例，必须 14/14（「看起来成功」的防线）
 python tests/check_docs.py       # 文档和代码是否同步
 python tests/check_manifest.py   # 工具清单是否被改动
 ```
@@ -184,7 +184,7 @@ python tests/check_manifest.py   # 工具清单是否被改动
 `test_overlap.py` 的用例全部来自真实踩坑，不是构造的。失败通常意味着
 有人改了 `overlap.py` 的合并逻辑 —— 那是最容易改出 8 倍膨胀的地方。
 
-`test_guards.py` 是第六轮加的，专测**「不报错的错」**：
+`test_guards.py` 从第六轮开始，专测**「不报错的错」**：
 
 ```
 空串发送报成功 / --dry 和真发输出一样 /
@@ -216,6 +216,7 @@ o_u 有未读却报安静 / 没基线空滚还报 OK
 | 追平最新（补 missing） | `python scripts/listen.py catchup <会话名> --forward [--stop-at 文本]` | 设备 |
 | 收通知 | `python scripts/notify/wechat_notify_server.py` | 无需设备（另开进程） |
 | 等新消息（叫醒我） | `python scripts/watch.py --once` | 通知服务在跑 |
+| **门铃（等到了就退出）** | `python scripts/wait_wake.py --peek` | 通知服务在跑 |
 | 确认「真的没人找我」 | `python scripts/watch.py --once --peek` | 设备（多一次列表 dump） |
 | 读完整历史 | `python scripts/wechat_read/hook_final.py <会话名>` | 设备 + frida，**会重启微信** |
 
@@ -713,15 +714,42 @@ watch.py 的职责边界：
 这个边界是有意的：如果脚本里写死「叫醒后必须读」「读完必须回」，
 模型就没有判断空间了 —— 而「这句话重不重要、要不要回」只有模型知道。
 
-`watch.py` 就是前面那个「叫醒器」，它把「挂着等」变成了可执行的东西：
+**★ 但 watch.py 的 loop 模式对 AI 等于隐身（第八轮）★**
+
+```
+watch.py 的循环会一直打印 WAKE，但它永远不结束。
+而 AI 只在「后台任务结束」时才会收到通知：
+
+    消息来了 → watch 打印 WAKE → 任务还在跑 → AI 一无所知
+
+所以挂机要用 wait_wake.py：**等到有新东西就打完报告立刻退出**，
+用「进程结束」触发 AI 醒来。
+```
 
 ```powershell
-# 你先手动确认一次链路通不通（★ 第一次一定要这样用）
+# 你想确认一次链路通不通（第一次一定要这样用）
 python scripts/watch.py --once
 
-# 通了再挂着等。Ctrl-C 停
-python scripts/watch.py
+# 挂机等门铃（★ 加 --peek，否则通知盲区会哑火）
+python scripts/wait_wake.py --peek
 ```
+
+**★ 为什么必须加 --peek，这是第八轮实测的教训 ★**
+
+```
+22:13-22:19 联系人B连发 7 条，微信在聊天页/前台 → 该会话通知被撤回
+→ 只轮询磁盘的门铃一次都没醒 → AI 以为没人说话
+
+开了 --peek 之后同一条链路 30 秒内叫醒，read 读到 10 条，回复成功。
+```
+
+**主通道是通知，副通道是 o_u，两条都开着才算「门铃」。**
+反过来也成立（这是第八轮的判据）：**只有辅有反应、主没反应，就是主坏了。**
+
+门铃退出码就是契约（0 有动静 / 3 超时 / 4 链路断 / 5 门铃关闭）。
+默认不自动关门，想设用 `--max-idle-hours N`。
+
+`watch.py` 就是前面那个「叫醒器」，它把「挂着等」变成了可执行的东西：
 
 **它叫醒你的不是一行裸 JSON，而是一段已经读懂的话**：
 
@@ -959,7 +987,7 @@ python scripts/send_v12.py 会话名 "内容"
 ```powershell
 python scripts/check_env.py        # 环境对不对
 python tests/test_overlap.py       # 合并逻辑对不对（21 个用例）
-python tests/test_guards.py        # 「看起来成功」的防线（10 个用例）
+python tests/test_guards.py        # 「看起来成功」的防线（14 个用例）
 python tests/check_manifest.py     # 工具有没有被动过
 ```
 

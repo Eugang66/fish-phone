@@ -20,6 +20,9 @@ key*.txt
 server.pid
 msg_state.json
 _lastmsg.txt
+.wait_wake.lock
+wake.log
+.last_ring
 
 # 通知转发的落盘目录（含真实聊天内容）
 data/

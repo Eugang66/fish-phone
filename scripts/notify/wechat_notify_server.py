@@ -158,6 +158,42 @@ def to_record(payload: dict) -> dict | None:
         'receivedAt': int(time.time() * 1000),
         'source': str(payload.get('source') or 'smsforwarder'),
     }
+
+    # ★ 自检请求自动降级（第八轮）★
+    #
+    # 第八轮实测：为了确认服务活着，跑了一次
+    #   Invoke-WebRequest POST / '{"chat":"链路自检","text":"probe"}'
+    # → 监听立刻 WAKE 退出，自检被当成了新消息。
+    #
+    # 根子上的问题是：**「我想确认它好不好」不该产生副作用。**
+    # 但要求每个自检脚本都记得加 "source":"probe" 是不现实的 ——
+    # 紧急时人只会敲最短的那条命令。
+    #
+    # 所以这里做一层兜底识别，但**判据必须窄**：
+    #
+    #   ✅ 「链路自检」「自检」「探测」「probe」，且**整段就是这个词**
+    #   ❌ 只要正文里出现 'probe' 就标记 —— 真人说「我在 probe 这个问题」
+    #      会被误伤成自检，那条消息就永远不叫醒人了。
+    #
+    #     「漏叫醒一条真人消息」比「多叫醒一次自检」严重得多：
+    #      前者是静默丢消息（本项目最怕的），后者只是多睁一次眼。
+    #
+    # 所以只认两种强信号：
+    #   ① 会话名本身像自检（链路自检 / 自检 / probe / test）
+    #   ② 正文去掉前缀和空白后，**等于**某个自检词
+    #
+    # 注意：**只降级叫醒，不丢弃数据** —— 记录照常归档，
+    # 事后仍然能查到「当时确实发过一次自检」。
+    if rec['source'] == 'smsforwarder':
+        CHAT_HINTS = ('自检', '探测', 'probe', '链路检查')
+        BODY_EXACT = {'probe', 'test', '自检', '探测', '测试'}
+        chat_l = (rec['chat'] or '').lower()
+        # 正文可能是 "联系人B: xxx" 这种带前缀的形式，取冒号后面那段比
+        body_l = (rec['body'] or '').split(':')[-1].strip().lower()
+        if (any(w in chat_l for w in CHAT_HINTS)
+                or body_l in BODY_EXACT):
+            rec['source'] = 'probe-auto'
+
     rec['important'] = classify(rec)
     return rec
 
